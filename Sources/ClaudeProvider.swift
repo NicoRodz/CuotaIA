@@ -1,11 +1,65 @@
+import CryptoKit
 import Foundation
 
 /// Obtiene el consumo de Claude Code usando sus credenciales locales.
+///
+/// Parametrizado por cuenta: cada cuenta de Claude Code vive en su propio config dir
+/// (`CLAUDE_CONFIG_DIR`) y guarda sus credenciales en un item de llavero distinto. Verificado en
+/// el binario de Claude Code 2.1.259: sin `CLAUDE_CONFIG_DIR` el item se llama
+/// `Claude Code-credentials`; con la variable definida, el item lleva el sufijo
+/// `-<hash8>`, los primeros 8 hex del sha256 de la ruta absoluta del config dir.
 final class ClaudeProvider: QuotaProvider {
-    let id = "claude"
-    let displayName = "Claude Code"
-    let badge = "C"
+    let id: String
+    let displayName: String
+    let badge: String
+    private let keychainServices: [String]
     private(set) var availability: Availability = .notInstalled
+
+    /// Cuenta por defecto (`~/.claude`), la que usa Claude Code cuando no hay
+    /// `CLAUDE_CONFIG_DIR`. Se buscan sus dos nombres posibles de item: ver
+    /// `keychainServiceNames`.
+    convenience init(id: String, displayName: String, badge: String) {
+        self.init(id: id, displayName: displayName, badge: badge, configDir: nil)
+    }
+
+    /// Cuenta con un config dir explícito (`configDir` == el valor que tomaría
+    /// `CLAUDE_CONFIG_DIR`): el item de llavero lleva el sufijo sha256 de esa ruta.
+    /// `configDir == nil` es la cuenta por defecto, sin sufijo.
+    init(id: String, displayName: String, badge: String, configDir: URL?) {
+        self.id = id
+        self.displayName = displayName
+        self.badge = badge
+        self.keychainServices = ClaudeProvider.keychainServiceNames(configDir: configDir)
+    }
+
+    /// Nombres de item de llavero donde puede estar la credencial de un config dir, en orden
+    /// de preferencia.
+    ///
+    /// Una misma cuenta deja DOS items distintos según cómo se la haya lanzado: Claude Code
+    /// agrega el sufijo `-<hash8>` solo cuando `CLAUDE_CONFIG_DIR` está definido en el entorno,
+    /// aunque su valor sea justo el directorio por defecto. Un envoltorio de shell que exporte
+    /// la variable siempre (el caso de `claude`/`kavero` en el `.zshrc`) hace que la CLI empiece
+    /// a renovar el item con sufijo y abandone el de sin sufijo, que se queda congelado con su
+    /// último token y termina venciendo. Mirar uno solo muestra la cuenta como vencida con la
+    /// sesión viva.
+    ///
+    /// El nombre sin sufijo se agrega SOLO para el directorio por defecto, que es el único al
+    /// que puede pertenecer: sumarlo a otra cuenta mostraría el consumo de la cuenta por
+    /// defecto bajo la etiqueta ajena.
+    static func keychainServiceNames(configDir: URL?) -> [String] {
+        let base = "Claude Code-credentials"
+        let defaultDir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".claude")
+            .standardizedFileURL
+        let dir = (configDir ?? defaultDir).standardizedFileURL
+        let digest = SHA256.hash(data: Data(dir.path.utf8))
+        let hex = digest.compactMap { String(format: "%02x", $0) }.joined()
+        var names = ["\(base)-\(hex.prefix(8))"]
+        if dir.path == defaultDir.path {
+            names.append(base)
+        }
+        return names
+    }
 
     /// Estructura de las credenciales OAuth almacenadas por Claude Code.
     private struct Credentials: Decodable {
@@ -17,6 +71,32 @@ final class ClaudeProvider: QuotaProvider {
         }
 
         let claudeAiOauth: OAuth
+    }
+
+    /// Credenciales encontradas en un item concreto del llavero.
+    private struct StoredCredentials {
+        let service: String
+        let oauth: Credentials.OAuth
+
+        /// Vencimiento en milisegundos epoch. Un item que no lo declara se trata como el más
+        /// fresco posible, igual que hacía la comprobación anterior al no poder afirmar que
+        /// estuviera vencido.
+        var expiresAt: Double { oauth.expiresAt ?? .greatestFiniteMagnitude }
+
+        var isExpired: Bool {
+            guard let expiry = oauth.expiresAt else { return false }
+            return Date().timeIntervalSince1970 * 1000 >= expiry
+        }
+    }
+
+    /// Resultado de recorrer los items candidatos de la cuenta.
+    private enum CredentialsLookup {
+        /// Ningún item en el llavero: la cuenta no existe en este Mac.
+        case none
+        /// Había item, pero ninguno se pudo decodificar.
+        case invalid
+        /// Items utilizables, del vencimiento más lejano al más cercano.
+        case found([StoredCredentials])
     }
 
     /// Estructura parcial de la respuesta de uso de Anthropic.
@@ -81,31 +161,30 @@ final class ClaudeProvider: QuotaProvider {
 
     /// Consulta la API de uso y convierte la respuesta en un snapshot común.
     func fetch(completion: @escaping (Result<Snapshot, Error>) -> Void) {
-        guard let data = keychainData() else {
-            availability = .notInstalled
-            completion(.failure(QuotaError("Claude Code no está instalado")))
+        let oauth: Credentials.OAuth
+        switch lookupCredentials() {
+        case .none:
+            availability = .noAccount("sin cuenta")
+            completion(.failure(QuotaError("sin cuenta")))
             return
-        }
-
-        let credentials: Credentials
-        do {
-            credentials = try JSONDecoder().decode(Credentials.self, from: data)
-        } catch {
+        case .invalid:
             availability = .needsLogin("Credenciales de Claude inválidas")
-            completion(.failure(error))
+            completion(.failure(QuotaError("Credenciales de Claude inválidas")))
             return
-        }
-
-        if let expiry = credentials.claudeAiOauth.expiresAt,
-           Date().timeIntervalSince1970 * 1000 >= expiry {
-            availability = .needsLogin("La sesión de Claude venció")
-            completion(.failure(QuotaError("La sesión de Claude venció")))
-            return
+        case .found(let candidates):
+            // El primero no vencido, no el primero a secas: el item abandonado puede seguir
+            // en el llavero años, y solo el que la CLI renueva tiene un token que sirve.
+            guard let live = candidates.first(where: { !$0.isExpired }) else {
+                availability = .needsLogin("La sesión de Claude venció")
+                completion(.failure(QuotaError("La sesión de Claude venció")))
+                return
+            }
+            oauth = live.oauth
         }
 
         availability = .ready
         var request = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage")!)
-        request.setValue("Bearer " + credentials.claudeAiOauth.accessToken, forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer " + oauth.accessToken, forHTTPHeaderField: "Authorization")
         request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
 
         URLSession(configuration: .ephemeral).dataTask(with: request) { data, response, error in
@@ -144,7 +223,7 @@ final class ClaudeProvider: QuotaProvider {
                 completion(
                     .success(
                         Snapshot(
-                            plan: credentials.claudeAiOauth.subscriptionType,
+                            plan: oauth.subscriptionType,
                             short: self.window(value.five_hour),
                             week: self.window(value.seven_day),
                             details: details,
@@ -177,11 +256,30 @@ final class ClaudeProvider: QuotaProvider {
         return QuotaError(message, statusCode: response.statusCode)
     }
 
-    /// Lee las credenciales del llavero que mantiene Claude Code.
-    private func keychainData() -> Data? {
+    /// Recorre los items candidatos de esta cuenta y devuelve los utilizables, ordenados del
+    /// vencimiento más lejano al más cercano — es decir, el que la CLI está renovando primero.
+    private func lookupCredentials() -> CredentialsLookup {
+        var sawItem = false
+        var found: [StoredCredentials] = []
+        for service in keychainServices {
+            guard let data = keychainData(service: service) else { continue }
+            sawItem = true
+            guard let decoded = try? JSONDecoder().decode(Credentials.self, from: data) else {
+                continue
+            }
+            found.append(StoredCredentials(service: service, oauth: decoded.claudeAiOauth))
+        }
+        if found.isEmpty {
+            return sawItem ? .invalid : .none
+        }
+        return .found(found.sorted { $0.expiresAt > $1.expiresAt })
+    }
+
+    /// Lee un item del llavero de los que mantiene Claude Code.
+    private func keychainData(service: String) -> Data? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
-        process.arguments = ["find-generic-password", "-s", "Claude Code-credentials", "-w"]
+        process.arguments = ["find-generic-password", "-s", service, "-w"]
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = Pipe()

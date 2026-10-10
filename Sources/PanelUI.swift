@@ -283,6 +283,9 @@ final class PanelUI: NSObject {
         if case .needsLogin = provider.availability {
             return "sesión expirada · abre claude o codex"
         }
+        if case .noAccount(let message) = provider.availability {
+            return message
+        }
         guard let error = snapshot.error else { return nil }
         if error.isRateLimited {
             let seconds = max(0, snapshot.retryAt?.timeIntervalSinceNow ?? 0)

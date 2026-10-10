@@ -6,7 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Crea el controlador al terminar de iniciar la aplicación.
     func applicationDidFinishLaunching(_ notification: Notification) {
-        status = StatusBarController(providers: [ClaudeProvider(), CodexProvider()])
+        status = StatusBarController(providers: claudeAccounts() + [CodexProvider()])
     }
 
     /// Cierra el heartbeat de anclaje: su techo de 90 s vive en el main queue y muere con la app.
@@ -23,9 +23,23 @@ func format(_ date: Date?) -> String {
     return ISO8601DateFormatter().string(from: date)
 }
 
+/// Las dos cuentas de Claude Code de Nico: Zeb vive en el config dir por defecto (`~/.claude`) y
+/// Kavero en `~/.claude-kavero`. El nombre del item de llavero de cada una lo resuelve
+/// `ClaudeProvider.keychainServiceNames`, que prueba las dos formas del item de la cuenta por
+/// defecto: el envoltorio del `.zshrc` exporta `CLAUDE_CONFIG_DIR` también para Zeb, y eso cambia
+/// el item que la CLI renueva.
+func claudeAccounts() -> [QuotaProvider] {
+    let kaveroConfigDir = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".claude-kavero")
+    return [
+        ClaudeProvider(id: "claude", displayName: "Zeb", badge: "Z"),
+        ClaudeProvider(id: "claude-kavero", displayName: "Kavero", badge: "K", configDir: kaveroConfigDir)
+    ]
+}
+
 /// Consulta cada proveedor una vez sin modificar ningún historial local.
 func cliOnce() {
-    let providers: [QuotaProvider] = [ClaudeProvider(), CodexProvider()]
+    let providers: [QuotaProvider] = claudeAccounts() + [CodexProvider()]
     let group = DispatchGroup()
 
     for provider in providers {
@@ -53,6 +67,8 @@ func cliOnce() {
                     print("\(provider.displayName): disponibilidad=notInstalled")
                 case .needsLogin(let message):
                     print("\(provider.displayName): disponibilidad=needsLogin \(message)")
+                case .noAccount(let message):
+                    print("\(provider.displayName): disponibilidad=noAccount \(message)")
                 case .ready:
                     if let quotaError = error as? QuotaError, quotaError.isRateLimited {
                         let retryAfter = quotaError.retryAfter.map { String(Int($0)) } ?? "-"
@@ -131,12 +147,13 @@ final class RenderProvider: QuotaProvider {
     let id: String
     let displayName: String
     let badge: String
-    let availability: Availability = .ready
+    let availability: Availability
 
-    init(id: String, displayName: String, badge: String) {
+    init(id: String, displayName: String, badge: String, availability: Availability = .ready) {
         self.id = id
         self.displayName = displayName
         self.badge = badge
+        self.availability = availability
     }
 
     func fetch(completion: @escaping (Result<Snapshot, Error>) -> Void) {
@@ -149,15 +166,25 @@ func render(_ path: String) -> Int {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     let now = Date()
-    let claude = RenderProvider(id: "claude", displayName: "Claude Code", badge: "C")
+    let claude = RenderProvider(id: "claude", displayName: "Zeb", badge: "Z")
+    // Muestra el caso "sin cuenta" del requisito 3: una cuenta sin item de llavero no debe
+    // ocultarse ni romper el resto del panel, y su fila debe decir eso, no "?" ni "sin datos".
+    let kavero = RenderProvider(
+        id: "claude-kavero",
+        displayName: "Kavero",
+        badge: "K",
+        availability: .noAccount("sin cuenta")
+    )
     let codex = RenderProvider(id: "codex", displayName: "Codex", badge: "X")
     let snapshots: [String: Snapshot] = [
         "claude": Snapshot(
             plan: "team",
-            short: QuotaWindow(percent: 39, resetsAt: now.addingTimeInterval(5 * 3_600)),
+            // 0% a propósito: un utilization de 0.0 debe verse como "0%", nunca como "?" (requisito 4).
+            short: QuotaWindow(percent: 0, resetsAt: now.addingTimeInterval(5 * 3_600)),
             week: QuotaWindow(percent: 67, resetsAt: now.addingTimeInterval(3 * 86_400)),
             details: [QuotaDetail(label: "Fable", percent: 4)]
         ),
+        "claude-kavero": Snapshot(error: QuotaError("sin cuenta")),
         "codex": Snapshot(
             plan: "plus",
             short: QuotaWindow(percent: 4, resetsAt: now.addingTimeInterval(5 * 3_600)),
@@ -166,7 +193,7 @@ func render(_ path: String) -> Int {
     ]
     do {
         let outputs = try PanelUI.render(
-            providers: [claude, codex],
+            providers: [claude, kavero, codex],
             snapshots: snapshots,
             to: URL(fileURLWithPath: path)
         )

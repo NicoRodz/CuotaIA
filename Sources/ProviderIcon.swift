@@ -8,7 +8,7 @@ enum ProviderIcon {
     /// Nombres candidatos, ordenados por preferencia, para cada proveedor.
     private static func names(for id: String) -> [String] {
         switch id {
-        case "claude":
+        case "claude", "claude-kavero":
             return ["sparkle", "sparkles", "asterisk.circle"]
         case "codex":
             return [

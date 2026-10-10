@@ -67,6 +67,10 @@ enum Availability {
     case ready
     case notInstalled
     case needsLogin(String)
+    /// La herramienta está instalada, pero esta identidad puntual (ej. una cuenta de Claude
+    /// entre varias) no tiene credenciales en el llavero. A diferencia de `.notInstalled`, la
+    /// fila se sigue mostrando: el mensaje asociado explica por qué no hay datos.
+    case noAccount(String)
 }
 
 /// Contrato común para los proveedores de consumo de cuota.
