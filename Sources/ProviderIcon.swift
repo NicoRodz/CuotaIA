@@ -7,9 +7,11 @@ import AppKit
 enum ProviderIcon {
     /// Nombres candidatos, ordenados por preferencia, para cada proveedor.
     private static func names(for id: String) -> [String] {
-        switch id {
-        case "claude", "claude-kavero":
+        // Toda cuenta de Claude lleva un id con prefijo "claude" (ver `Accounts`).
+        if id.hasPrefix("claude") {
             return ["sparkle", "sparkles", "asterisk.circle"]
+        }
+        switch id {
         case "codex":
             return [
                 "chevron.left.forwardslash.chevron.right",

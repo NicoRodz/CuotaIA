@@ -1,0 +1,81 @@
+import Foundation
+
+/// Cuentas que muestra la app, leídas de `~/Library/Application Support/CuotaIA/cuentas.json`.
+///
+/// Apagar una cuenta es poner `"activa": false`: sigue declarada y volver a mostrarla no exige
+/// recompilar. Sin archivo, se usan las cuentas de `defaults`, todas activas, y cada proveedor
+/// se oculta solo si su herramienta no está en el Mac.
+///
+/// ```json
+/// { "cuentas": [
+///   { "id": "claude", "tipo": "claude", "nombre": "Zeb", "insignia": "Z", "activa": true },
+///   { "id": "claude-kavero", "tipo": "claude", "nombre": "Kavero", "insignia": "K",
+///     "configDir": "~/.claude-kavero", "activa": false },
+///   { "id": "codex", "tipo": "codex", "nombre": "Codex", "insignia": "X", "activa": false }
+/// ] }
+/// ```
+///
+/// `configDir` es el valor que tendría `CLAUDE_CONFIG_DIR` para esa cuenta; omitido, es la
+/// cuenta por defecto (`~/.claude`). El `id` da nombre al historial local: cambiarlo empieza un
+/// historial nuevo.
+enum Accounts {
+    struct Account: Codable {
+        let id: String
+        let tipo: String
+        let nombre: String
+        let insignia: String
+        var configDir: String?
+        var activa: Bool?
+    }
+
+    private struct File: Codable {
+        let cuentas: [Account]
+    }
+
+    static let file = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/CuotaIA/cuentas.json")
+
+    /// Zeb vive en el config dir por defecto (`~/.claude`) y Kavero en `~/.claude-kavero`.
+    static let defaults: [Account] = [
+        Account(id: "claude", tipo: "claude", nombre: "Zeb", insignia: "Z"),
+        Account(id: "claude-kavero", tipo: "claude", nombre: "Kavero", insignia: "K",
+                configDir: "~/.claude-kavero"),
+        Account(id: "codex", tipo: "codex", nombre: "Codex", insignia: "X")
+    ]
+
+    /// Proveedores de las cuentas activas. Un archivo ilegible no deja la barra vacía: avisa por
+    /// stderr y cae a `defaults`.
+    static func providers() -> [QuotaProvider] {
+        accounts().filter { $0.activa ?? true }.compactMap(provider(for:))
+    }
+
+    static func accounts() -> [Account] {
+        guard let data = try? Data(contentsOf: file) else { return defaults }
+        do {
+            return try JSONDecoder().decode(File.self, from: data).cuentas
+        } catch {
+            fputs("cuentas.json ilegible, uso las cuentas por defecto: \(error)\n", stderr)
+            return defaults
+        }
+    }
+
+    private static func provider(for account: Account) -> QuotaProvider? {
+        switch account.tipo {
+        case "claude":
+            let dir = account.configDir.map {
+                URL(fileURLWithPath: NSString(string: $0).expandingTildeInPath)
+            }
+            return ClaudeProvider(
+                id: account.id,
+                displayName: account.nombre,
+                badge: account.insignia,
+                configDir: dir
+            )
+        case "codex":
+            return CodexProvider()
+        default:
+            fputs("cuentas.json: tipo desconocido \"\(account.tipo)\" en \(account.id)\n", stderr)
+            return nil
+        }
+    }
+}

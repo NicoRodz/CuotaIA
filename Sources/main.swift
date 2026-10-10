@@ -6,7 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Crea el controlador al terminar de iniciar la aplicación.
     func applicationDidFinishLaunching(_ notification: Notification) {
-        status = StatusBarController(providers: claudeAccounts() + [CodexProvider()])
+        status = StatusBarController(providers: Accounts.providers())
     }
 
     /// Cierra el heartbeat de anclaje: su techo de 90 s vive en el main queue y muere con la app.
@@ -23,23 +23,9 @@ func format(_ date: Date?) -> String {
     return ISO8601DateFormatter().string(from: date)
 }
 
-/// Las dos cuentas de Claude Code de Nico: Zeb vive en el config dir por defecto (`~/.claude`) y
-/// Kavero en `~/.claude-kavero`. El nombre del item de llavero de cada una lo resuelve
-/// `ClaudeProvider.keychainServiceNames`, que prueba las dos formas del item de la cuenta por
-/// defecto: el envoltorio del `.zshrc` exporta `CLAUDE_CONFIG_DIR` también para Zeb, y eso cambia
-/// el item que la CLI renueva.
-func claudeAccounts() -> [QuotaProvider] {
-    let kaveroConfigDir = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".claude-kavero")
-    return [
-        ClaudeProvider(id: "claude", displayName: "Zeb", badge: "Z"),
-        ClaudeProvider(id: "claude-kavero", displayName: "Kavero", badge: "K", configDir: kaveroConfigDir)
-    ]
-}
-
 /// Consulta cada proveedor una vez sin modificar ningún historial local.
 func cliOnce() {
-    let providers: [QuotaProvider] = claudeAccounts() + [CodexProvider()]
+    let providers = Accounts.providers()
     let group = DispatchGroup()
 
     for provider in providers {

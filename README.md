@@ -26,6 +26,22 @@ en [`docs/DETECCION-ANOMALIAS.md`](docs/DETECCION-ANOMALIAS.md).
 **Si solo tienes una, la app muestra solo esa.** No hay que configurar nada: si `codex` no está
 en el Mac, su sección no aparece.
 
+### Elegir qué cuentas mostrar
+
+Opcional. Si existe `~/Library/Application Support/CuotaIA/cuentas.json`, la app muestra solo las
+cuentas con `"activa": true`. Una cuenta apagada sigue declarada; para volver a verla basta con
+cambiar el valor y reiniciar la app, sin recompilar. Otra cuenta de Claude Code se agrega con su
+`configDir` (el valor de `CLAUDE_CONFIG_DIR`). El formato está en `Sources/Accounts.swift`.
+
+```json
+{ "cuentas": [
+  { "id": "claude", "tipo": "claude", "nombre": "Zeb", "insignia": "Z", "activa": true },
+  { "id": "claude-kavero", "tipo": "claude", "nombre": "Kavero", "insignia": "K",
+    "configDir": "~/.claude-kavero", "activa": false },
+  { "id": "codex", "tipo": "codex", "nombre": "Codex", "insignia": "X", "activa": false }
+] }
+```
+
 ## Instalación
 
 ```bash
