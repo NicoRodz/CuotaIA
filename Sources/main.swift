@@ -223,6 +223,8 @@ if args.count > 1 && args[1] == "--demo" {
     exit(Int32(simulate(args[2])))
 } else if args.count == 3 && args[1] == "--render" {
     exit(Int32(render(args[2])))
+} else if args.count > 1 && args[1].hasPrefix("--ports-") {
+    exit(PortsCLI.run(Array(args.dropFirst())))
 } else {
     let bundleIdentifier = Bundle.main.bundleIdentifier ?? "com.nicorodz.cuotaia"
     let otherInstances = NSRunningApplication.runningApplications(
