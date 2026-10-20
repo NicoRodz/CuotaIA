@@ -774,6 +774,7 @@ extension PortSelfTest {
             let got = PortCommandNormalizer.normalize(argv: item.argv)
             check("redacción: \(item.expected)", got == item.expected && !got.contains(secret), "obtuvo '\(got)'")
         }
+        redactionFixtures(directory: base.path + "/redaction")
         check("redacción: un comando ya normalizado se redacta igual desde el texto",
               PortRedaction.redact("npm run dev --token " + secret + " DB_PASS=" + secret) == "npm run dev --token *** DB_PASS=***")
         check("redacción: el marcador se reconoce", PortRedaction.hasMarker("npm run dev --token ***") && !PortRedaction.hasMarker("npm run dev"))
@@ -906,5 +907,24 @@ extension PortSelfTest {
             waitpid(pid, &status, WNOHANG)
         }
         check("zombis: un hijo lanzado que termina se recoge con waitpid y desaparece", gone, "pid \(pid) sigue como zombi")
+    }
+}
+
+extension PortSelfTest {
+    /// `redaction/cases.json`: lo que se oculta y lo que no (`*file`, `*path` y valores .pem/.key/.crt).
+    static func redactionFixtures(directory: String) {
+        struct Case: Codable {
+            var text: String
+            var expected: String
+        }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: directory + "/cases.json")),
+              let cases = try? JSONDecoder().decode([Case].self, from: data) else {
+            check("fixtures de redacción en \(directory)", false)
+            return
+        }
+        for item in cases {
+            let got = PortRedaction.redact(item.text)
+            check("redacción fixture: \(item.text)", got == item.expected, "obtuvo '\(got)'")
+        }
     }
 }
