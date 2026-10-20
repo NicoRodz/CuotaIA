@@ -1,0 +1,57 @@
+{
+  "expect": {
+    "mode": "group",
+    "sent": [
+      "SIGTERM \u2192 killpg(200)"
+    ],
+    "skipped": 0
+  },
+  "inline": {
+    "containers": [],
+    "existingPaths": [],
+    "home": "/Users/t",
+    "now": 1800000000,
+    "snapshot": {
+      "listeners": [
+        {
+          "address": "127.0.0.1",
+          "identity": {
+            "pid": 200,
+            "startMicros": 1799992800000000
+          },
+          "port": 47026
+        }
+      ],
+      "processes": [
+        {
+          "argv": [
+            "python3",
+            "-m",
+            "http.server",
+            "47026",
+            "--bind",
+            "127.0.0.1"
+          ],
+          "cwd": "/Users/t/dev/site",
+          "env": {},
+          "hasTTY": false,
+          "identity": {
+            "pid": 200,
+            "startMicros": 1799992800000000
+          },
+          "name": "Python",
+          "path": "/opt/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python",
+          "pgid": 200,
+          "ppid": 1,
+          "uid": 501
+        }
+      ],
+      "takenAt": 1800000000
+    }
+  },
+  "managed": [
+    200
+  ],
+  "overrides": {},
+  "port": 47026
+}

@@ -1,0 +1,10 @@
+{
+  "fixture": "npm-worker.json",
+  "port": 5173,
+  "overrides": {"202": 1799999000000000},
+  "expect": {
+    "mode": "refused",
+    "sent": [],
+    "skipped": 1
+  }
+}

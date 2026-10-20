@@ -1,0 +1,5 @@
+HTTP/1.1 200 OK
+Server: TornadoServer/6.4
+Content-Type: text/html
+
+<html><head><title>Home Page - Select or create a notebook</title></head></html>

@@ -1,0 +1,22 @@
+ícono: network 1
+Proyectos
+  ● 5173  app · node ×2 ▸
+      ● 5173  app · node ×2
+      ---
+        pid 202, 203 (×2) · uptime 2 h 0 min
+        bind: local (::1)
+        cmd: npm run dev
+        cwd: ~/dev/app
+      ---
+        > Abrir  http://localhost:5173
+        > Copiar URL
+        > Mostrar en Finder
+      ---
+        > Cerrar
+        > Copiar comando
+        > Relanzar en segundo plano  pide confirmación
+      ---
+        > Fijar proyecto
+---
+  > Refrescar
+  > Carpeta de logs

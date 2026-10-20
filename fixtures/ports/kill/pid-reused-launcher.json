@@ -1,0 +1,10 @@
+{
+  "fixture": "npm-worker.json",
+  "port": 5173,
+  "overrides": {"200": 1799999000000000},
+  "expect": {
+    "mode": "subtree",
+    "sent": ["SIGTERM → pid 202 (node)", "SIGTERM → pid 203 (node)"],
+    "skipped": 0
+  }
+}

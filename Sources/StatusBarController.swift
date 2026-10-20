@@ -18,7 +18,7 @@ final class StatusBarController: NSObject {
     private var histories: [String: UsageHistory] = [:]
     private var refreshStates: [String: RefreshState] = [:]
     private let panel: PanelUI
-    private let notifier = Notifier()
+    private let notifier = Notifier.shared
     private let ancla = VentanaAncla()
     private var timer: Timer?
 

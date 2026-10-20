@@ -1,0 +1,24 @@
+ícono: network 0
+Servicios · Docker
+  ● 3306  mariadb:10.11 (zecore-mariadb-1) ▸
+      ● 3306  mariadb:10.11 (zecore-mariadb-1)
+      ---
+        contenedor: zecore-mariadb-1 · imagen mariadb:10.11
+        puertos: 3306
+        bind: local (127.0.0.1)
+      ---
+        > Copiar dirección
+  ● 8000  zecore · frappe (frappe-1) ×4 [LAN] ▸
+      ● 8000  zecore · frappe (frappe-1) ×4 [LAN]
+      ---
+        contenedor: frappe-1 · imagen frappe/bench
+        puertos: 8000, 8001, 8002, 9000
+        bind: LAN (0.0.0.0, ::)
+        cwd: ~/Work/zecore
+      ---
+        > Abrir  http://localhost:8000
+        > Copiar URL
+        > Mostrar en Finder
+---
+  > Refrescar
+  > Carpeta de logs

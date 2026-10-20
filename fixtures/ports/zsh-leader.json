@@ -1,0 +1,96 @@
+{
+  "containers": [],
+  "existingPaths": [
+    "/Users/t/Work/zecore/Procfile"
+  ],
+  "home": "/Users/t",
+  "now": 1800000000,
+  "snapshot": {
+    "listeners": [
+      {
+        "address": "0.0.0.0",
+        "identity": {
+          "pid": 401,
+          "startMicros": 1799992800000000
+        },
+        "port": 8000
+      }
+    ],
+    "processes": [
+      {
+        "argv": [
+          "Terminal"
+        ],
+        "cwd": "/",
+        "env": {},
+        "hasTTY": false,
+        "identity": {
+          "pid": 80,
+          "startMicros": 1799992800000000
+        },
+        "name": "Terminal",
+        "path": "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal",
+        "pgid": 80,
+        "ppid": 1,
+        "uid": 501
+      },
+      {
+        "argv": [
+          "-zsh"
+        ],
+        "cwd": "/Users/t/dev/app",
+        "env": {},
+        "hasTTY": true,
+        "identity": {
+          "pid": 90,
+          "startMicros": 1799992800000000
+        },
+        "name": "zsh",
+        "path": "/bin/zsh",
+        "pgid": 90,
+        "ppid": 80,
+        "uid": 501
+      },
+      {
+        "argv": [
+          "python3",
+          "/Users/t/Work/zecore/env/bin/bench",
+          "start"
+        ],
+        "cwd": "/Users/t/Work/zecore",
+        "env": {},
+        "hasTTY": true,
+        "identity": {
+          "pid": 400,
+          "startMicros": 1799992800000000
+        },
+        "name": "python3",
+        "path": "/opt/homebrew/bin/python3",
+        "pgid": 90,
+        "ppid": 90,
+        "uid": 501
+      },
+      {
+        "argv": [
+          "python3",
+          "-m",
+          "gunicorn",
+          "app:app"
+        ],
+        "cwd": "/Users/t/Work/zecore/sites",
+        "env": {},
+        "hasTTY": true,
+        "identity": {
+          "pid": 401,
+          "startMicros": 1799992800000000
+        },
+        "name": "python3",
+        "path": "/opt/homebrew/bin/python3",
+        "pgid": 90,
+        "ppid": 400,
+        "uid": 501
+      }
+    ],
+    "takenAt": 1800000000
+  }
+}

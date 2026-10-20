@@ -1,0 +1,19 @@
+[
+  {
+    "category": "dev",
+    "command": "npm run dev",
+    "exposure": "local",
+    "multiplicity": 2,
+    "name": "node",
+    "orphan": false,
+    "pids": [
+      202,
+      203
+    ],
+    "ports": [
+      5173
+    ],
+    "project": "app",
+    "uptime": "2 h 0 min"
+  }
+]

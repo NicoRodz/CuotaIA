@@ -1,14 +1,23 @@
+import AppKit
 import Foundation
 import UserNotifications
 
 /// Envía avisos de cuota y limita su frecuencia por proveedor.
 final class Notifier: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = Notifier()
+
+    private static let logCategory = "ports.log"
+    private static let logAction = "ports.viewlog"
     private let defaults = UserDefaults.standard
 
     /// Solicita permisos y se registra como delegado de las notificaciones.
     override init() {
         super.init()
         UNUserNotificationCenter.current().delegate = self
+        let viewLog = UNNotificationAction(identifier: Notifier.logAction, title: "Ver log", options: [.foreground])
+        UNUserNotificationCenter.current().setNotificationCategories([
+            UNNotificationCategory(identifier: Notifier.logCategory, actions: [viewLog], intentIdentifiers: [], options: [])
+        ])
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
@@ -64,11 +73,32 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         defaults.set(true, forKey: highKey)
     }
 
+    /// Aviso del gestor de puertos; con `logPath` trae la acción «Ver log».
+    func notify(title: String, body: String, logPath: String? = nil) {
+        send(title: title, body: body, logPath: logPath)
+    }
+
+    /// Un clic en «Ver log» (o en el aviso) abre el log del proyecto.
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        if let path = response.notification.request.content.userInfo["log"] as? String {
+            NSWorkspace.shared.open(URL(fileURLWithPath: path))
+        }
+        completionHandler()
+    }
+
     /// Entrega una notificación nativa o usa AppleScript si el centro falla.
-    private func send(title: String, body: String) {
+    private func send(title: String, body: String, logPath: String? = nil) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
+        if let logPath = logPath {
+            content.categoryIdentifier = Notifier.logCategory
+            content.userInfo = ["log": logPath]
+        }
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request) { error in
             if error != nil {

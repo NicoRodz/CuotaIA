@@ -1,0 +1,112 @@
+{
+  "expect": {
+    "mode": "subtree",
+    "sent": [
+      "SIGTERM \u2192 pid 820 (node)"
+    ],
+    "skipped": 0
+  },
+  "inline": {
+    "containers": [],
+    "existingPaths": [
+      "/Users/t/dev/web/package.json"
+    ],
+    "files": {
+      "/Users/t/dev/web/package.json": "{\"scripts\": {\"dev\": \"vite\"}}"
+    },
+    "home": "/Users/t",
+    "now": 1800000000,
+    "snapshot": {
+      "listeners": [
+        {
+          "address": "127.0.0.1",
+          "identity": {
+            "pid": 820,
+            "startMicros": 1799992800000000
+          },
+          "port": 47021
+        }
+      ],
+      "processes": [
+        {
+          "argv": [
+            "webstorm"
+          ],
+          "cwd": "/Users/t/dev/web",
+          "env": {},
+          "hasTTY": false,
+          "identity": {
+            "pid": 700,
+            "startMicros": 1799992800000000
+          },
+          "name": "webstorm",
+          "path": "/Applications/WebStorm.app/Contents/MacOS/webstorm",
+          "pgid": 700,
+          "ppid": 1,
+          "uid": 501
+        },
+        {
+          "argv": [
+            "node",
+            "/opt/homebrew/lib/node_modules/npm/bin/npm-cli.js",
+            "run",
+            "dev"
+          ],
+          "cwd": "/Users/t/dev/web",
+          "env": {},
+          "hasTTY": false,
+          "identity": {
+            "pid": 800,
+            "startMicros": 1799992800000000
+          },
+          "name": "node",
+          "path": "/opt/homebrew/bin/node",
+          "pgid": 700,
+          "ppid": 700,
+          "uid": 501
+        },
+        {
+          "argv": [
+            "sh",
+            "-c",
+            "vite"
+          ],
+          "cwd": "/Users/t/dev/web",
+          "env": {},
+          "hasTTY": false,
+          "identity": {
+            "pid": 810,
+            "startMicros": 1799992800000000
+          },
+          "name": "sh",
+          "path": "/bin/sh",
+          "pgid": 700,
+          "ppid": 800,
+          "uid": 501
+        },
+        {
+          "argv": [
+            "node",
+            "/Users/t/dev/web/node_modules/.bin/vite"
+          ],
+          "cwd": "/Users/t/dev/web",
+          "env": {},
+          "hasTTY": false,
+          "identity": {
+            "pid": 820,
+            "startMicros": 1799992800000000
+          },
+          "name": "node",
+          "path": "/opt/homebrew/bin/node",
+          "pgid": 700,
+          "ppid": 810,
+          "uid": 501
+        }
+      ],
+      "takenAt": 1800000000
+    }
+  },
+  "managed": [],
+  "overrides": {},
+  "port": 47021
+}

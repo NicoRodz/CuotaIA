@@ -1,0 +1,70 @@
+ícono: network 2 ●
+Proyectos
+  ● 3000  kit · node [LAN] [HUÉRFANO] ▸
+      ● 3000  kit · node [LAN] [HUÉRFANO]
+      ---
+        pid 500 · uptime 6 d 20 h
+        bind: LAN (::)
+        huérfano: su terminal ya no existe (ppid 1, sin tty)
+        cmd: node src/render.mjs 'a b'
+        cwd: ~/dev/kit/apps/ad
+      ---
+        > Abrir  http://localhost:3000
+        > Copiar URL
+        > Mostrar en Finder
+      ---
+        > Cerrar  pide confirmación
+        > Copiar comando
+        > Relanzar en segundo plano  pide confirmación
+      ---
+        > Fijar proyecto
+  ● 8765  Python ▸
+      ● 8765  Python
+      ---
+        pid 503 · uptime 2 h 0 min
+        bind: local (127.0.0.1)
+        cmd: python3 -m http.server 8765 --bind 127.0.0.1
+        cwd: /private/tmp/site
+      ---
+        > Abrir  http://localhost:8765
+        > Copiar URL
+        > Mostrar en Finder
+      ---
+        > Cerrar
+        > Copiar comando
+        > Relanzar en segundo plano  pide confirmación
+      ---
+        > Fijar proyecto
+---
+Servicios
+  ● 5432  postgresql@16 (brew) ▸
+      ● 5432  postgresql@16 (brew)
+      ---
+        pid 502 · uptime 2 h 0 min
+        bind: local (127.0.0.1)
+        cmd: postgres -D /opt/homebrew/var/postgresql@16
+        cwd: /opt/homebrew/var/postgresql@16
+      ---
+        > Copiar dirección
+        > Mostrar en Finder
+      ---
+        > Detener (brew services stop)  pide confirmación
+        > Reiniciar (brew services restart)  pide confirmación
+---
+  Apps  1 puerto ▸
+        ● 49281 Code Helper (Plugin) ▸
+            ● 49281 Code Helper (Plugin)
+            ---
+              pid 501 · uptime 2 h 0 min
+              bind: local (127.0.0.1)
+              cmd: 'Code Helper (Plugin)'
+              cwd: ~/dev/app
+            ---
+              > Abrir  http://localhost:49281
+              > Copiar URL
+              > Mostrar en Finder
+            ---
+              > Matar  pide confirmación
+---
+  > Refrescar
+  > Carpeta de logs

@@ -1,0 +1,38 @@
+[
+  {
+    "category": "service",
+    "command": "",
+    "container": "zecore-mariadb-1",
+    "exposure": "local",
+    "multiplicity": 1,
+    "name": "zecore-mariadb-1",
+    "orphan": false,
+    "pids": [
+      300
+    ],
+    "ports": [
+      3306
+    ],
+    "uptime": "2 h 0 min"
+  },
+  {
+    "category": "service",
+    "command": "",
+    "container": "frappe-1",
+    "exposure": "lan",
+    "multiplicity": 4,
+    "name": "frappe-1",
+    "orphan": false,
+    "pids": [
+      300
+    ],
+    "ports": [
+      8000,
+      8001,
+      8002,
+      9000
+    ],
+    "project": "zecore",
+    "uptime": "2 h 0 min"
+  }
+]
