@@ -215,7 +215,7 @@ enum PortSelfTest {
 
         let attributes = try? FileManager.default.attributesOfItem(atPath: file.path)
         check("registro: archivo con permisos 0600", (attributes?[.posixPermissions] as? Int) == 0o600, "\(String(describing: attributes?[.posixPermissions]))")
-        let leftovers = (try? FileManager.default.contentsOfDirectory(atPath: dir.path))?.filter { $0 != "proyectos.json" } ?? ["?"]
+        let leftovers = (try? FileManager.default.contentsOfDirectory(atPath: dir.path))?.filter { $0 != "proyectos.json" && $0 != "proyectos.json.lock" } ?? ["?"]
         check("registro: la escritura atómica no deja temporales", leftovers.isEmpty, "\(leftovers)")
         check("registro: schemaVersion 1", text.contains("\"schemaVersion\" : 1"))
         check("registro: recarga lo guardado", PortRegistry(url: file, now: { clock.date }).records == registry.records)

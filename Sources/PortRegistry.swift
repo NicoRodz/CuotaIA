@@ -105,6 +105,16 @@ final class PortRegistry {
     private var projects: [ProjectRecord] = []
     private var lastSave = Date.distantPast
     private var dirty = false
+    private var stamp: FileStamp?
+    private var lockDescriptor: Int32 = -1
+
+    /// Identifica una versión del archivo: cada escritura atómica cambia el inodo.
+    struct FileStamp: Equatable {
+        var inode: UInt64
+        var seconds: Int
+        var nanos: Int
+        var size: Int64
+    }
 
     init(url: URL = PortRegistry.defaultURL, now: @escaping () -> Date = Date.init) {
         self.url = url
@@ -113,9 +123,85 @@ final class PortRegistry {
     }
 
     var records: [ProjectRecord] {
-        lock.lock()
-        defer { lock.unlock() }
+        enter(exclusive: false)
+        defer { leave(exclusive: false) }
         return projects
+    }
+
+    // MARK: Varios escritores
+
+    private func fileStamp() -> FileStamp? {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else {
+            return nil
+        }
+        return FileStamp(
+            inode: UInt64(info.st_ino), seconds: Int(info.st_mtimespec.tv_sec), nanos: Int(info.st_mtimespec.tv_nsec),
+            size: Int64(info.st_size)
+        )
+    }
+
+    /// Toma el lock del proceso y, para escribir, el del archivo (otro proceso, p. ej. `prun`), y
+    /// fusiona lo que otro escribió desde la última vez antes de que el llamador cambie nada.
+    private func enter(exclusive: Bool = true) {
+        lock.lock()
+        if exclusive {
+            if lockDescriptor < 0 {
+                try? FileManager.default.createDirectory(
+                    at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+                )
+                lockDescriptor = open(url.path + ".lock", O_CREAT | O_RDWR, 0o600)
+            }
+            if lockDescriptor >= 0 {
+                flock(lockDescriptor, LOCK_EX)
+            }
+        }
+        syncLocked()
+    }
+
+    private func leave(exclusive: Bool = true) {
+        if exclusive, lockDescriptor >= 0 {
+            flock(lockDescriptor, LOCK_UN)
+        }
+        lock.unlock()
+    }
+
+    /// Si el archivo cambió desde nuestra última lectura o escritura, lo relee y lo fusiona: lo que
+    /// está en disco manda en lo persistido; de nuestra copia quedan lastSeen y los puertos esperados
+    /// más recientes y los registros que aún no se escribieron.
+    private func syncLocked() {
+        let current = fileStamp()
+        guard current != stamp else {
+            return
+        }
+        stamp = current
+        guard current != nil, let data = try? Data(contentsOf: url) else {
+            return
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let file = try? decoder.decode(RegistryFile.self, from: data),
+              file.schemaVersion <= PortRegistry.schemaVersion else {
+            return
+        }
+        for theirs in file.projects {
+            if let index = projects.firstIndex(where: { $0.id == theirs.id }) {
+                var merged = theirs
+                merged.lastSeen = max(theirs.lastSeen, projects[index].lastSeen)
+                merged.expectedPorts = Array(Set(theirs.expectedPorts + projects[index].expectedPorts)).sorted()
+                projects[index] = merged
+            } else if let index = projects.firstIndex(where: { $0.cwd == theirs.cwd && $0.matchCommand == theirs.matchCommand }) {
+                if theirs.source == .wrapper, projects[index].source == .inferred {
+                    projects[index].source = .wrapper
+                }
+                if projects[index].env.isEmpty {
+                    projects[index].env = theirs.env
+                }
+                projects[index].pinned = projects[index].pinned || theirs.pinned
+            } else {
+                projects.append(theirs)
+            }
+        }
     }
 
     // MARK: Lectura y escritura
@@ -123,6 +209,7 @@ final class PortRegistry {
     private func load() {
         lock.lock()
         defer { lock.unlock() }
+        stamp = fileStamp()
         guard let data = try? Data(contentsOf: url) else {
             return
         }
@@ -167,6 +254,7 @@ final class PortRegistry {
             }
             lastSave = now()
             dirty = false
+            stamp = fileStamp()
         } catch {
             try? FileManager.default.removeItem(at: temporary)
         }
@@ -185,8 +273,8 @@ final class PortRegistry {
 
     /// El registro de un escaneo: cada fila Dev actualiza o crea su proyecto, por cwd + comando.
     func observe(rows: [PortRow]) {
-        lock.lock()
-        defer { lock.unlock() }
+        enter()
+        defer { leave() }
         var structural = dropExpired()
         let current = now()
         for row in rows where row.category == .dev {
@@ -241,8 +329,8 @@ final class PortRegistry {
 
     /// Fija el proyecto de una fila: lo busca por cwd + comando o lo crea ya fijado.
     func pin(_ request: PinRequest) {
-        lock.lock()
-        defer { lock.unlock() }
+        enter()
+        defer { leave() }
         let env = PortEnvFilter.filter(request.env)
         if let index = projects.firstIndex(where: { $0.cwd == request.cwd && $0.matchCommand == request.commandLine }) {
             projects[index].pinned = true
@@ -263,8 +351,8 @@ final class PortRegistry {
     /// Busca por cwd + comando o crea el registro (sin fijar): lo que hace falta para lanzar algo nuevo.
     @discardableResult
     func register(_ request: PinRequest, source: RecordSource) -> ProjectRecord {
-        lock.lock()
-        defer { lock.unlock() }
+        enter()
+        defer { leave() }
         if let index = projects.firstIndex(where: { $0.cwd == request.cwd && $0.matchCommand == request.commandLine }) {
             // Lo capturado a propósito pesa más que lo inferido, y el env que llega ya filtrado se completa.
             var dirty = false
@@ -293,15 +381,15 @@ final class PortRegistry {
     }
 
     func record(id: UUID) -> ProjectRecord? {
-        lock.lock()
-        defer { lock.unlock() }
+        enter(exclusive: false)
+        defer { leave(exclusive: false) }
         return projects.first { $0.id == id }
     }
 
     /// Anota que la app lanzó el proceso: desde ahí la fila se reconoce como lanzada por la app.
     func markLaunched(id: UUID, identity: ProcIdentity) {
-        lock.lock()
-        defer { lock.unlock() }
+        enter()
+        defer { leave() }
         guard let index = projects.firstIndex(where: { $0.id == id }) else {
             return
         }
@@ -313,8 +401,8 @@ final class PortRegistry {
 
     /// Suelta la adopción; un cierre manual la usa para cancelar el auto-relanzado.
     func clearManaged(id: UUID) {
-        lock.lock()
-        defer { lock.unlock() }
+        enter()
+        defer { leave() }
         guard let index = projects.firstIndex(where: { $0.id == id }), projects[index].managed != nil else {
             return
         }
@@ -325,8 +413,8 @@ final class PortRegistry {
     /// Cambia el comando con el que se lanza; la fila viva se sigue reconociendo por lo que vio el escaneo.
     @discardableResult
     func setCommand(id: UUID, to text: String) -> Result<ProjectRecord, PortEditError> {
-        lock.lock()
-        defer { lock.unlock() }
+        enter()
+        defer { leave() }
         guard let index = projects.firstIndex(where: { $0.id == id }) else {
             return .failure(PortEditError("El proyecto ya no está en el registro."))
         }
@@ -347,8 +435,8 @@ final class PortRegistry {
     }
 
     func setAutoRestart(id: UUID, to enabled: Bool) {
-        lock.lock()
-        defer { lock.unlock() }
+        enter()
+        defer { leave() }
         guard let index = projects.firstIndex(where: { $0.id == id }) else {
             return
         }
@@ -359,8 +447,8 @@ final class PortRegistry {
     /// Fija o borra (texto vacío) el override de la URL que abre «Abrir».
     @discardableResult
     func setURL(id: UUID, to text: String) -> Result<ProjectRecord, PortEditError> {
-        lock.lock()
-        defer { lock.unlock() }
+        enter()
+        defer { leave() }
         guard let index = projects.firstIndex(where: { $0.id == id }) else {
             return .failure(PortEditError("El proyecto ya no está en el registro."))
         }
@@ -376,8 +464,8 @@ final class PortRegistry {
 
     /// Desfija; el registro queda como inferido y vuelve a expirar a los 30 días.
     func unpin(id: UUID) {
-        lock.lock()
-        defer { lock.unlock() }
+        enter()
+        defer { leave() }
         guard let index = projects.firstIndex(where: { $0.id == id }) else {
             return
         }
