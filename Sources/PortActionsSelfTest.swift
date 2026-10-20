@@ -119,6 +119,7 @@ extension PortSelfTest {
         redaction(base)
         responsiveness(base)
         logsAndZombies()
+        serializedActions()
     }
 
     private static func npmWorker(_ base: URL) -> (PortFixture, PortRow)? {
@@ -925,6 +926,142 @@ extension PortSelfTest {
         for item in cases {
             let got = PortRedaction.redact(item.text)
             check("redacción fixture: \(item.text)", got == item.expected, "obtuvo '\(got)'")
+        }
+    }
+}
+
+/// Un mundo mínimo para las acciones sobre un mismo proyecto: instancias que se lanzan y se matan.
+private final class WorldTable: ProcessTable {
+    private let lock = NSLock()
+    private var alive: [Int32: PortProcess] = [:]
+    private var next: Int32 = 40_000
+    private(set) var spawned = 0
+    /// Lo que tarda una señal en hacer efecto: abre la ventana donde dos acciones se pisan.
+    var signalDelay: TimeInterval = 0
+
+    var instances: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return alive.count
+    }
+
+    @discardableResult
+    func spawnInstance() -> PortProcess {
+        lock.lock()
+        defer { lock.unlock() }
+        next += 1
+        spawned += 1
+        let process = PortProcess(
+            identity: ProcIdentity(pid: next, startMicros: UInt64(1_000 + next)), ppid: 1, pgid: next, uid: getuid(), hasTTY: false,
+            name: "node", path: "/opt/homebrew/bin/node", argv: ["node", "server.js"], cwd: "/Users/t/dev/x", env: [:]
+        )
+        alive[next] = process
+        return process
+    }
+
+    func identity(pid: Int32) -> ProcIdentity? { process(pid: pid)?.identity }
+    func process(pid: Int32) -> PortProcess? {
+        lock.lock()
+        defer { lock.unlock() }
+        return alive[pid]
+    }
+    func groupMembers(pgid: Int32) -> [PortProcess] {
+        lock.lock()
+        defer { lock.unlock() }
+        return alive.values.filter { $0.pgid == pgid }
+    }
+    func descendants(of pid: Int32) -> [PortProcess] { [] }
+    func send(_ signal: Int32, to pid: Int32) -> Int32 {
+        Thread.sleep(forTimeInterval: signalDelay)
+        lock.lock()
+        defer { lock.unlock() }
+        alive[pid] = nil
+        return 0
+    }
+    func sendGroup(_ signal: Int32, to pgid: Int32) -> Int32 {
+        Thread.sleep(forTimeInterval: signalDelay)
+        lock.lock()
+        defer { lock.unlock() }
+        alive = alive.filter { $0.value.pgid != pgid }
+        return 0
+    }
+    func isPortOpen(_ port: UInt16, hosts: [String]) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !alive.isEmpty
+    }
+}
+
+extension PortSelfTest {
+    private static func serializedBench() -> (WorldTable, PortActionRunner, PortRow, ProjectRecord, () -> Set<ProcIdentity>, NSLock, NSMutableSet) {
+        let world = WorldTable()
+        let first = world.spawnInstance()
+        let adopted = NSMutableSet()
+        let lock = NSLock()
+        let runner = PortActionRunner(
+            spawn: { _, _ in
+                let process = world.spawnInstance()
+                return PortLauncher.Launched(identity: process.identity, log: "/dev/null")
+            },
+            awaitStart: { _, _ in .listening(47_100) },
+            adopt: { _, identity in
+                lock.lock()
+                adopted.add(identity.pid)
+                lock.unlock()
+            },
+            notify: { _, _, _ in }
+        )
+        let snapshot = PortSnapshot(
+            takenAt: 0, listeners: [RawListener(identity: first.identity, port: 47_100, address: "127.0.0.1")], processes: [first]
+        )
+        let env = PortEnvironment(home: "/Users/t", now: 0, exists: { _ in false })
+        let row = PortModel.rows(snapshot: snapshot, containers: [], env: env)[0]
+        let record = ProjectRecord(
+            id: UUID(), name: "x", cwd: "/Users/t/dev/x", commandLine: "node server.js", shellMode: .login, env: [:],
+            expectedPorts: [47_100], openURL: nil, source: .pinned, pinned: true, lastSeen: Date(), lastLaunch: nil, managed: nil
+        )
+        let managed: () -> Set<ProcIdentity> = {
+            lock.lock()
+            defer { lock.unlock() }
+            return Set((adopted.allObjects as? [Int32] ?? []).compactMap { world.process(pid: $0)?.identity })
+        }
+        return (world, runner, row, record, managed, lock, adopted)
+    }
+
+    static func serializedActions() {
+        // Dos Reiniciar seguidos del mismo proyecto: una sola instancia al final.
+        do {
+            let (world, runner, row, record, managed, _, _) = serializedBench()
+            world.signalDelay = 0.3
+            let group = DispatchGroup()
+            for _ in 0..<2 {
+                group.enter()
+                runner.restart(key: record.id.uuidString, row: row, record: record, logsDirectory: "/tmp", table: world, managed: managed) { _ in group.leave() }
+            }
+            let finished = group.wait(timeout: .now() + 10) == .success
+            check("acciones: dos Reiniciar seguidos dejan 1 instancia", finished && world.instances == 1, "instancias \(world.instances), lanzadas \(world.spawned)")
+        }
+        // Matar justo después de Reiniciar: 0 instancias.
+        do {
+            let (world, runner, row, record, managed, _, _) = serializedBench()
+            let group = DispatchGroup()
+            group.enter()
+            runner.restart(key: record.id.uuidString, row: row, record: record, logsDirectory: "/tmp", table: world, managed: managed) { _ in group.leave() }
+            group.enter()
+            runner.kill(key: record.id.uuidString, row: row, table: world, managed: managed) { _ in group.leave() }
+            let finished = group.wait(timeout: .now() + 10) == .success
+            check("acciones: Matar justo después de Reiniciar deja 0 instancias", finished && world.instances == 0, "instancias \(world.instances), lanzadas \(world.spawned)")
+        }
+        // Matar y luego Reiniciar con la fila vieja: se respeta el orden y queda 1.
+        do {
+            let (world, runner, row, record, managed, _, _) = serializedBench()
+            let group = DispatchGroup()
+            group.enter()
+            runner.kill(key: record.id.uuidString, row: row, table: world, managed: managed) { _ in group.leave() }
+            group.enter()
+            runner.restart(key: record.id.uuidString, row: row, record: record, logsDirectory: "/tmp", table: world, managed: managed) { _ in group.leave() }
+            let finished = group.wait(timeout: .now() + 10) == .success
+            check("acciones: Matar y luego Reiniciar del mismo proyecto terminan con la instancia nueva", finished && world.instances == 1, "instancias \(world.instances)")
         }
     }
 }

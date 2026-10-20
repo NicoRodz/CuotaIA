@@ -59,4 +59,69 @@ final class PortActionRunner {
             }
         }
     }
+
+    enum KillResult {
+        case closed(KillPlan)
+        case stillOpen(KillPlan)
+        case refused(String)
+        case failed(String)
+    }
+
+    /// Mata con el plan de Matar, espera a que cierre y lanza de nuevo desde el registro (sin forzar).
+    func restart(
+        key: String,
+        row: PortRow,
+        record: ProjectRecord,
+        logsDirectory: String,
+        table: ProcessTable = LiveProcessTable(),
+        managed: @escaping () -> Set<ProcIdentity>,
+        completion: @escaping (PortLauncher.RestartResult) -> Void
+    ) {
+        waits.async { [self] in
+            let plan = PortKill.plan(row: row, table: table, managed: managed())
+            guard plan.mode != .refused else {
+                completion(.refused(plan.reason))
+                return
+            }
+            let report = PortKill.signal(SIGTERM, plan: plan, table: table)
+            guard report.failed.isEmpty else {
+                completion(.failed(report.failed.joined(separator: "\n")))
+                return
+            }
+            guard PortKill.waitForClose(plan: plan, table: table) else {
+                completion(.stillOpen(plan))
+                return
+            }
+            do {
+                let launched = try spawn(record, logsDirectory)
+                adopt(record.id, launched.identity)
+                completion(.restarted(launched))
+            } catch {
+                completion(.failed("\(error)"))
+            }
+        }
+    }
+
+    /// SIGTERM al grupo del launcher y espera a que el puerto cierre.
+    func kill(
+        key: String,
+        row: PortRow,
+        table: ProcessTable = LiveProcessTable(),
+        managed: @escaping () -> Set<ProcIdentity>,
+        completion: @escaping (KillResult) -> Void
+    ) {
+        waits.async {
+            let plan = PortKill.plan(row: row, table: table, managed: managed())
+            guard plan.mode != .refused else {
+                completion(.refused(plan.reason))
+                return
+            }
+            let report = PortKill.signal(SIGTERM, plan: plan, table: table)
+            guard report.failed.isEmpty else {
+                completion(.failed(report.failed.joined(separator: "\n")))
+                return
+            }
+            completion(PortKill.waitForClose(plan: plan, table: table) ? .closed(plan) : .stillOpen(plan))
+        }
+    }
 }

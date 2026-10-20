@@ -522,13 +522,14 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
         }
         let logs = PortLogs.directory(home: env.home)
         supervisor.manualStop(record.id, releaseManaged: false)
-        let managed = managedIdentities
-        runner.waits.async { [weak self] in
-            switch PortLauncher.restart(row: row, record: record, managed: managed, logsDirectory: logs) {
+        runner.restart(
+            key: record.id.uuidString, row: row, record: record, logsDirectory: logs,
+            managed: { [registry] in Set(registry.records.compactMap { $0.managed }) }
+        ) { [weak self] result in
+            switch result {
             case .restarted(let launched):
-                self?.registry.markLaunched(id: record.id, identity: launched.identity)
                 DispatchQueue.main.async { self?.supervisor.reset(record.id) }
-                self?.runner.watch(launched, record: record)
+                self?.runner.waits.async { self?.runner.watch(launched, record: record) }
             case .stillOpen(let plan):
                 DispatchQueue.main.async { self?.stubborn[ref.id] = plan }
                 self?.tell("No cerró a los 5 s", "El puerto :\(ref.port) sigue abierto: usa Forzar (SIGKILL) y vuelve a reiniciar.")
@@ -579,28 +580,20 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
             tell("Ya no está", "Nada escucha ya en :\(ref.port).")
             return
         }
-        let managed = managedIdentities
         if let record = row.record(in: registry.records) {
             supervisor.manualStop(record.id)
         }
-        actionQueue.async { [weak self] in
-            let table = LiveProcessTable()
-            let plan = PortKill.plan(row: row, table: table, managed: managed)
-            let report = PortKill.signal(SIGTERM, plan: plan, table: table)
-            if plan.mode == .refused || !report.failed.isEmpty {
-                self?.tell("No se pudo matar :\(ref.port)", (plan.mode == .refused ? plan.reason : report.failed.joined(separator: "\n")))
-                return
-            }
-            self?.runner.waits.async {
-                let closed = PortKill.waitForClose(plan: plan, table: table)
-                DispatchQueue.main.async {
-                    if closed {
-                        self?.stubborn[ref.id] = nil
-                    } else {
-                        self?.stubborn[ref.id] = plan
-                    }
-                    self?.refresh()
-                }
+        runner.kill(
+            key: row.record(in: registry.records)?.id.uuidString ?? row.id, row: row,
+            managed: { [registry] in Set(registry.records.compactMap { $0.managed }) }
+        ) { [weak self] result in
+            switch result {
+            case .closed:
+                DispatchQueue.main.async { self?.stubborn[ref.id] = nil; self?.refresh() }
+            case .stillOpen(let plan):
+                DispatchQueue.main.async { self?.stubborn[ref.id] = plan; self?.refresh() }
+            case .refused(let reason), .failed(let reason):
+                self?.tell("No se pudo matar :\(ref.port)", reason)
             }
         }
     }
