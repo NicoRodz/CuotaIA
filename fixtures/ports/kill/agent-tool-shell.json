@@ -1,0 +1,12 @@
+{
+  "fixture": "agent-tool-shell.json",
+  "port": 47001,
+  "overrides": {},
+  "expect": {
+    "mode": "subtree",
+    "sent": [
+      "SIGTERM \u2192 pid 320 (Python)"
+    ],
+    "skipped": 0
+  }
+}

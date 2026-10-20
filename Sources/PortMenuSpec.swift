@@ -8,6 +8,25 @@ enum PortAction: Equatable {
     case refresh
     case pin(PinRequest)
     case unpin(UUID)
+    case kill(PortRowRef)
+    case forceKill(PortRowRef)
+    case brew(verb: String, formula: String, PortRowRef)
+}
+
+/// A qué fila apunta una acción y por qué pide confirmación; la fila se busca por id al ejecutar.
+struct PortRowRef: Equatable {
+    var id: String
+    var name: String
+    var port: UInt16
+    var confirm: [String]
+}
+
+/// Estado de la app que cambia qué acciones ofrece una fila.
+struct PortActionContext {
+    /// Filas a las que se mandó SIGTERM y su puerto seguía abierto a los 5 s: ofrecen Forzar.
+    var stubborn: Set<String> = []
+    var keepAlivePaths: Set<String> = []
+    var myUID: UInt32 = getuid()
 }
 
 /// Texto de una fila del menú, separado en piezas para pintarlo con atributos.
@@ -93,7 +112,8 @@ enum PortMenuBuilder {
         rows: [PortRow],
         probes: [String: ProbeResult] = [:],
         records: [ProjectRecord] = [],
-        env: PortEnvironment
+        env: PortEnvironment,
+        context: PortActionContext = PortActionContext()
     ) -> PortMenuSpec {
         var entries: [PortMenuEntry] = []
         let dev = rows.filter { $0.category == .dev }
@@ -104,7 +124,7 @@ enum PortMenuBuilder {
         let fallen = fallenPinned(rows: dev, records: records)
         if !dev.isEmpty || !fallen.isEmpty {
             entries.append(.header("Proyectos"))
-            entries.append(contentsOf: dev.map { entry(for: $0, probe: probes[$0.id], records: records, env: env) })
+            entries.append(contentsOf: dev.map { entry(for: $0, probe: probes[$0.id], records: records, env: env, context: context) })
             entries.append(contentsOf: fallen.map { fallenEntry($0, env: env) })
         }
         if !services.isEmpty {
@@ -113,7 +133,7 @@ enum PortMenuBuilder {
             }
             let hasDocker = services.contains { $0.container != nil }
             entries.append(.header(hasDocker ? "Servicios · Docker" : "Servicios"))
-            entries.append(contentsOf: services.map { entry(for: $0, probe: probes[$0.id], records: records, env: env) })
+            entries.append(contentsOf: services.map { entry(for: $0, probe: probes[$0.id], records: records, env: env, context: context) })
         }
         if !apps.isEmpty || !system.isEmpty {
             if !entries.isEmpty {
@@ -124,7 +144,7 @@ enum PortMenuBuilder {
                     .group(
                         title: "Apps",
                         detail: count(apps),
-                        children: apps.map { entry(for: $0, probe: probes[$0.id], records: records, env: env) }
+                        children: apps.map { entry(for: $0, probe: probes[$0.id], records: records, env: env, context: context) }
                     )
                 )
             }
@@ -133,7 +153,7 @@ enum PortMenuBuilder {
                     .group(
                         title: "Sistema",
                         detail: count(system),
-                        children: system.map { entry(for: $0, probe: probes[$0.id], records: records, env: env) }
+                        children: system.map { entry(for: $0, probe: probes[$0.id], records: records, env: env, context: context) }
                     )
                 )
             }
@@ -202,14 +222,15 @@ enum PortMenuBuilder {
         for row: PortRow,
         probe: ProbeResult?,
         records: [ProjectRecord],
-        env: PortEnvironment
+        env: PortEnvironment,
+        context: PortActionContext = PortActionContext()
     ) -> PortMenuEntry {
         let record = row.record(in: records)
         var label = label(for: row, probe: probe)
         if record?.pinned == true {
             label.badges.append("FIJADO")
         }
-        return .row(label, children: details(for: row, label: label, probe: probe, record: record, env: env))
+        return .row(label, children: details(for: row, label: label, probe: probe, record: record, env: env, context: context))
     }
 
     /// Submenú de solo lectura: datos deshabilitados y las acciones que no cambian nada.
@@ -218,7 +239,8 @@ enum PortMenuBuilder {
         label: PortRowLabel,
         probe: ProbeResult?,
         record: ProjectRecord?,
-        env: PortEnvironment
+        env: PortEnvironment,
+        context: PortActionContext = PortActionContext()
     ) -> [PortMenuEntry] {
         var items: [PortMenuEntry] = [.title(label), .separator]
         items.append(contentsOf: probeLines(probe))
@@ -262,6 +284,11 @@ enum PortMenuBuilder {
             items.append(.separator)
             items.append(contentsOf: actions)
         }
+        let control = controlActions(for: row, context: context)
+        if !control.isEmpty {
+            items.append(.separator)
+            items.append(contentsOf: control)
+        }
         if let record = record, record.pinned {
             items.append(.separator)
             items.append(.action(title: "Desfijar proyecto", hint: nil, .unpin(record.id)))
@@ -270,6 +297,24 @@ enum PortMenuBuilder {
             items.append(.action(title: "Fijar proyecto", hint: nil, .pin(request)))
         }
         return items
+    }
+
+    /// Matar, Forzar y detener con brew; Docker no ofrece señales.
+    static func controlActions(for row: PortRow, context: PortActionContext) -> [PortMenuEntry] {
+        guard row.container == nil else {
+            return []
+        }
+        let confirm = PortKillPolicy.confirmation(for: row, myUID: context.myUID, keepAlivePaths: context.keepAlivePaths)
+        let ref = PortRowRef(id: row.id, name: row.processName, port: row.primaryPort, confirm: confirm)
+        let hint = confirm.isEmpty ? nil : "pide confirmación"
+        if let formula = row.brewFormula {
+            return [.action(title: "Detener (brew services stop)", hint: hint, .brew(verb: "stop", formula: formula, ref))]
+        }
+        var actions: [PortMenuEntry] = [.action(title: "Matar", hint: hint, .kill(ref))]
+        if context.stubborn.contains(row.id) {
+            actions.append(.action(title: "Forzar (SIGKILL)", hint: "sigue abierto tras 5 s", .forceKill(ref)))
+        }
+        return actions
     }
 
     /// Fijados que no tienen ninguna fila Dev viva con el mismo cwd + comando.

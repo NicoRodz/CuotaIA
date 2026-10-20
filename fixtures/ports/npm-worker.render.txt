@@ -12,6 +12,8 @@ Proyectos
         > Copiar URL
         > Mostrar en Finder
       ---
+        > Matar
+      ---
         > Fijar proyecto
 ---
   > Refrescar

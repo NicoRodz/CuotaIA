@@ -36,7 +36,7 @@ enum PortSelfTest {
     private static var passed = 0
     private static var failed = 0
 
-    private static func check(_ name: String, _ ok: Bool, _ detail: @autoclosure () -> String = "") {
+    static func check(_ name: String, _ ok: Bool, _ detail: @autoclosure () -> String = "") {
         if ok {
             passed += 1
             print("ok    \(name)")
@@ -63,6 +63,7 @@ enum PortSelfTest {
         probeInMenu(directory: directory)
         registry(directory: directory)
         dockerParsing(directory: directory + "/docker")
+        killing(directory: directory)
         print("selftest: \(passed) ok, \(failed) fallas")
         return failed == 0 ? 0 : 1
     }
@@ -307,7 +308,7 @@ enum PortSelfTest {
                 let renderURL = url.appendingPathComponent(base + ".render.txt")
                 if let golden = try? String(contentsOf: renderURL, encoding: .utf8) {
                     let env = PortEnvironment(fixture: fixture)
-                    let text = PortMenuBuilder.text(of: PortMenuBuilder.build(rows: rows, env: env)) + "\n"
+                    let text = PortMenuBuilder.text(of: PortMenuBuilder.build(rows: rows, env: env, context: PortActionContext(myUID: 501))) + "\n"
                     check("menú \(base)", text == golden, "\n--- obtuvo\n\(text)--- esperaba\n\(golden)")
                 }
             } catch {

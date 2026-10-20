@@ -16,6 +16,11 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
     private var timer: Timer?
     private var isScanning = false
     private var menuIsOpen = false
+    private let actionQueue = DispatchQueue(label: "cuotaia.ports.actions", qos: .userInitiated)
+    /// Filas con SIGTERM enviado y puerto aún abierto a los 5 s; ofrecen Forzar con el mismo plan.
+    private var stubborn: [String: KillPlan] = [:]
+    private var keepAlive = Set<String>()
+    private var keepAliveLoadedAt = Date.distantPast
 
     init(registry: PortRegistry = PortRegistry()) {
         self.registry = registry
@@ -46,6 +51,7 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
             let environment = PortEnvironment.live()
             let rows = (try? LivePorts.rows(env: environment)) ?? []
             self.registry.observe(rows: rows)
+            self.refreshKeepAlive(home: environment.home)
             // Se pinta primero con lo ya sondeado y luego con lo que traiga la sonda.
             let cached = PortProbe.cached(rows, cache: self.probeCache)
             self.publish(rows, cached, environment, done: false)
@@ -67,9 +73,24 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
         }
     }
 
+    /// Los plists de launchd cambian poco: se releen cada minuto, en la cola de escaneo.
+    private func refreshKeepAlive(home: String) {
+        guard Date().timeIntervalSince(keepAliveLoadedAt) > 60 else {
+            return
+        }
+        let loaded = LaunchdKeepAlive.load(home: home)
+        DispatchQueue.main.async { [weak self] in
+            self?.keepAlive = loaded
+            self?.keepAliveLoadedAt = Date()
+        }
+    }
+
     /// Rearma el spec con el último snapshot y los registros vigentes.
     private func respec() {
-        apply(PortMenuBuilder.build(rows: rows, probes: probes, records: registry.records, env: env))
+        let alive = Set(rows.map { $0.id })
+        stubborn = stubborn.filter { alive.contains($0.key) }
+        let context = PortActionContext(stubborn: Set(stubborn.keys), keepAlivePaths: keepAlive)
+        apply(PortMenuBuilder.build(rows: rows, probes: probes, records: registry.records, env: env, context: context))
     }
 
     /// Pinta el último snapshot de inmediato y pide uno nuevo; si cambia, se actualiza abierto.
@@ -331,6 +352,113 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
         case .unpin(let id):
             registry.unpin(id: id)
             respec()
+        case .kill(let ref):
+            confirm(ref, verb: "Matar") { [weak self] in self?.kill(ref) }
+        case .forceKill(let ref):
+            confirm(ref, verb: "Forzar") { [weak self] in self?.forceKill(ref) }
+        case .brew(let verb, let formula, let ref):
+            confirm(ref, verb: "Detener") { [weak self] in self?.brew(verb: verb, formula: formula) }
+        }
+    }
+
+    // MARK: Matar
+
+    private func confirm(_ ref: PortRowRef, verb: String, then run: @escaping () -> Void) {
+        guard !ref.confirm.isEmpty else {
+            run()
+            return
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "¿\(verb) \(ref.name) en :\(ref.port)?"
+        alert.informativeText = "Pide confirmación porque " + ref.confirm.joined(separator: "; ") + "."
+        alert.addButton(withTitle: verb)
+        alert.addButton(withTitle: "Cancelar")
+        if alert.runModal() == .alertFirstButtonReturn {
+            run()
+        }
+    }
+
+    private func tell(_ title: String, _ text: String) {
+        DispatchQueue.main.async {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = title
+            alert.informativeText = text
+            alert.runModal()
+        }
+    }
+
+    /// SIGTERM al grupo del launcher; si a los 5 s el puerto sigue abierto, la fila ofrece Forzar.
+    private func kill(_ ref: PortRowRef) {
+        guard let row = rows.first(where: { $0.id == ref.id }) else {
+            tell("Ya no está", "Nada escucha ya en :\(ref.port).")
+            return
+        }
+        actionQueue.async { [weak self] in
+            let table = LiveProcessTable()
+            let plan = PortKill.plan(row: row, table: table)
+            let report = PortKill.signal(SIGTERM, plan: plan, table: table)
+            if plan.mode == .refused || !report.failed.isEmpty {
+                self?.tell("No se pudo matar :\(ref.port)", (plan.mode == .refused ? plan.reason : report.failed.joined(separator: "\n")))
+                return
+            }
+            let closed = PortKill.waitForClose(plan: plan, table: table)
+            DispatchQueue.main.async {
+                if closed {
+                    self?.stubborn[ref.id] = nil
+                } else {
+                    self?.stubborn[ref.id] = plan
+                }
+                self?.refresh()
+            }
+        }
+    }
+
+    /// SIGKILL a los mismos miembros que guardó el plan, con la identidad reverificada.
+    private func forceKill(_ ref: PortRowRef) {
+        guard let plan = stubborn[ref.id] else {
+            return
+        }
+        actionQueue.async { [weak self] in
+            let table = LiveProcessTable()
+            let report = PortKill.signal(SIGKILL, plan: plan, table: table)
+            if !report.failed.isEmpty {
+                self?.tell("No se pudo forzar :\(ref.port)", report.failed.joined(separator: "\n"))
+            }
+            _ = PortKill.waitForClose(plan: plan, table: table, timeout: 2)
+            DispatchQueue.main.async {
+                self?.stubborn[ref.id] = nil
+                self?.refresh()
+            }
+        }
+    }
+
+    private func brew(verb: String, formula: String) {
+        guard let brew = PortBrew.executable() else {
+            tell("brew no encontrado", "No existe /opt/homebrew/bin/brew ni /usr/local/bin/brew.")
+            return
+        }
+        actionQueue.async { [weak self] in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: brew)
+            process.arguments = PortBrew.arguments(verb, formula: formula)
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = pipe
+            do {
+                try process.run()
+            } catch {
+                self?.tell("brew services \(verb) \(formula)", "\(error)")
+                return
+            }
+            let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            process.waitUntilExit()
+            if process.terminationStatus != 0 {
+                self?.tell("brew services \(verb) \(formula) falló", output)
+            }
+            DispatchQueue.main.async { self?.refresh() }
         }
     }
 }

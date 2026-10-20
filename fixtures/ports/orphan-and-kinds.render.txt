@@ -13,6 +13,8 @@ Proyectos
         > Copiar URL
         > Mostrar en Finder
       ---
+        > Matar  pide confirmación
+      ---
         > Fijar proyecto
   ● 8765  Python ▸
       ● 8765  Python
@@ -25,6 +27,8 @@ Proyectos
         > Abrir  http://localhost:8765
         > Copiar URL
         > Mostrar en Finder
+      ---
+        > Matar
       ---
         > Fijar proyecto
 ---
@@ -39,6 +43,8 @@ Servicios
       ---
         > Copiar dirección
         > Mostrar en Finder
+      ---
+        > Detener (brew services stop)  pide confirmación
 ---
   Apps  1 puerto ▸
         ● 49281 Code Helper (Plugin) ▸
@@ -52,5 +58,7 @@ Servicios
               > Abrir  http://localhost:49281
               > Copiar URL
               > Mostrar en Finder
+            ---
+              > Matar  pide confirmación
 ---
   > Refrescar

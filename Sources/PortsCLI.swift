@@ -28,6 +28,8 @@ enum PortsCLI {
             return registry(Array(args.dropFirst()))
         case "--ports-docker":
             return docker(Array(args.dropFirst()))
+        case "--ports-kill":
+            return kill(Array(args.dropFirst()))
         case "--ports-selftest":
             return PortSelfTest.run(directory: args.count > 1 ? args[1] : fixturesDirectory())
         default:
@@ -182,6 +184,61 @@ enum PortsCLI {
             )
         }
         return 0
+    }
+
+    /// `--ports-kill <puerto> [--dry-run] [--force] [--yes]`: lo mismo que Matar del menú, sin la UI.
+    /// Sin Docker: no consulta su socket, y un dueño que pide confirmación exige `--yes`.
+    private static func kill(_ args: [String]) -> Int32 {
+        guard let text = args.first, let port = UInt16(text) else {
+            fputs("uso: --ports-kill <puerto> [--dry-run] [--force] [--yes]\n", stderr)
+            return 2
+        }
+        let dryRun = args.contains("--dry-run")
+        let env = PortEnvironment.live()
+        guard let snapshot = try? LivePortSource().snapshot() else {
+            return 1
+        }
+        let rows = PortModel.rows(snapshot: snapshot, containers: [], env: env)
+        guard let row = rows.first(where: { $0.ports.contains(port) }) else {
+            print("nada escucha en :\(port)")
+            return 1
+        }
+        print("fila: \(PortMenuBuilder.plain(PortMenuBuilder.label(for: row)))")
+        let reasons = PortKillPolicy.confirmation(
+            for: row, myUID: getuid(), keepAlivePaths: LaunchdKeepAlive.load(home: env.home)
+        )
+        if !reasons.isEmpty {
+            print("pide confirmación: " + reasons.joined(separator: "; "))
+        }
+        let table = LiveProcessTable()
+        let plan = PortKill.plan(row: row, table: table)
+        if dryRun {
+            PortKill.describe(plan, table: table).forEach { print($0) }
+            return plan.mode == .refused ? 4 : 0
+        }
+        if !reasons.isEmpty && !args.contains("--yes") {
+            print("no se envió nada: repite con --yes para confirmar")
+            return 3
+        }
+        print("modo: \(plan.mode.rawValue) · \(plan.reason)")
+        let term = PortKill.signal(SIGTERM, plan: plan, table: table)
+        (term.sent + term.skipped + term.failed).forEach { print($0) }
+        if plan.mode == .refused || !term.failed.isEmpty {
+            return 4
+        }
+        if PortKill.waitForClose(plan: plan, table: table) {
+            print(":\(port) cerrado")
+            return 0
+        }
+        print(":\(port) sigue abierto tras \(Int(PortKill.termGrace)) s: Forzar (SIGKILL) disponible")
+        guard args.contains("--force") else {
+            return 5
+        }
+        let force = PortKill.signal(SIGKILL, plan: plan, table: table)
+        (force.sent + force.skipped + force.failed).forEach { print($0) }
+        let closed = PortKill.waitForClose(plan: plan, table: table, timeout: 2)
+        print(closed ? ":\(port) cerrado tras SIGKILL" : ":\(port) sigue abierto tras SIGKILL")
+        return closed ? 0 : 5
     }
 
     /// Dibuja el menú como texto desde un fixture JSON, o desde la máquina real con `--live`.

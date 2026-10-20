@@ -173,7 +173,9 @@ enum PortModel {
     ]
     private static let terminals: Set<String> = [
         "terminal", "iterm2", "ghostty", "wezterm-gui", "alacritty", "kitty", "warp", "hyper",
-        "cursor", "windsurf", "zed", "code"
+        "cursor", "windsurf", "zed", "code",
+        // Agentes de código: lo que lanzan sus herramientas es suyo, no un proyecto que se pueda matar a lo grande.
+        "claude", "codex", "gemini", "opencode", "aider"
     ]
     private static let runtimes: Set<String> = [
         "node", "nodejs", "bun", "deno", "ruby", "go", "php", "java", "cargo", "uvicorn",
@@ -193,15 +195,33 @@ enum PortModel {
 
     // MARK: Launcher
 
-    /// Shell, multiplexor, terminal o editor: el límite de la subida por ppid.
-    static func isBoundary(_ process: PortProcess) -> Bool {
-        let name = process.name.hasPrefix("-") ? String(process.name.dropFirst()) : process.name
-        let lower = name.lowercased()
-        // `sh -c vite` es el envoltorio que npm interpone, no el shell de una terminal.
-        if shells.contains(lower), process.argv.contains("-c") {
+    /// Nombres con los que un proceso puede presentarse: su nombre, el de su argv[0] y el de su binario.
+    private static func names(of process: PortProcess) -> [String] {
+        let argv0 = process.argv.first.map { ($0 as NSString).lastPathComponent } ?? ""
+        let binary = process.path.map { ($0 as NSString).lastPathComponent } ?? ""
+        return [process.name, argv0, binary].map { $0.hasPrefix("-") ? String($0.dropFirst()) : $0 }
+    }
+
+    /// Un `sh -c vite` solo es el envoltorio de un runner (npm, node, make, python…).
+    private static func isWrapperParent(_ parent: PortProcess) -> Bool {
+        let wrappers: Set<String> = ["npm", "npx", "pnpm", "yarn", "bun", "node", "nodejs", "deno", "make"]
+        if names(of: parent).contains(where: { terminals.contains($0.lowercased()) }) {
             return false
         }
-        return shells.contains(lower) || terminals.contains(lower) || name.hasPrefix("Code Helper")
+        return isRuntime(parent) || names(of: parent).contains { wrappers.contains($0.lowercased()) }
+    }
+
+    /// Shell, multiplexor, terminal, editor o agente: el límite de la subida por ppid.
+    /// Un `zsh -c` cuyo padre no es un runner es el shell de una herramienta (un agente, un editor), no un envoltorio.
+    static func isBoundary(_ process: PortProcess, parent: PortProcess? = nil) -> Bool {
+        let lowered = names(of: process).map { $0.lowercased() }
+        if shells.contains(lowered[0]), process.argv.contains("-c") {
+            if let parent = parent, isWrapperParent(parent) {
+                return false
+            }
+            return true
+        }
+        return lowered.contains { shells.contains($0) || terminals.contains($0) } || process.name.hasPrefix("Code Helper")
     }
 
     /// Sube por ppid hasta que el padre sea un límite o launchd; el hijo de ese padre es el launcher.
@@ -210,7 +230,7 @@ enum PortModel {
         var visited = Set<Int32>([listener.identity.pid])
         while let parent = byPid[current.ppid],
               current.ppid > 1,
-              !isBoundary(parent),
+              !isBoundary(parent, parent: byPid[parent.ppid]),
               !visited.contains(parent.identity.pid) {
             visited.insert(parent.identity.pid)
             current = parent
