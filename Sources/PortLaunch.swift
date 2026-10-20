@@ -56,6 +56,11 @@ enum PortLauncher {
         var description: String
     }
 
+    /// Primera línea que la app escribe en el log de cada lanzamiento.
+    static func logHeader(for record: ProjectRecord, date: Date = Date()) -> String {
+        "--- CuotaIA lanzó \(record.commandLine) en \(record.cwd) · \(date)\n"
+    }
+
     /// `zsh -l -c 'cd <cwd> && exec <comando>'`, o `-il` si el registro pide el shell interactivo.
     static func shellArguments(for record: ProjectRecord) -> [String] {
         let flags = record.shellMode == .interactive ? "-il" : "-l"
@@ -91,7 +96,7 @@ enum PortLauncher {
         }
         if let handle = FileHandle(forWritingAtPath: log) {
             handle.seekToEndOfFile()
-            handle.write(Data("--- CuotaIA lanzó \(record.commandLine) en \(record.cwd) · \(Date())\n".utf8))
+            handle.write(Data(logHeader(for: record).utf8))
             try? handle.close()
         }
 

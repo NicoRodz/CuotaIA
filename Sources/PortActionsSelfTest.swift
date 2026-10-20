@@ -116,6 +116,7 @@ extension PortSelfTest {
         wrapper(base)
         supervising(base)
         concurrentRegistry(base)
+        redaction(base)
     }
 
     private static func npmWorker(_ base: URL) -> (PortFixture, PortRow)? {
@@ -722,5 +723,79 @@ extension PortSelfTest {
         let final = PortRegistry(url: file).records
         check("registro: tres escritores alternados conservan los tres proyectos y el desfijado",
               final.count == 3 && final.first { $0.id == upgraded!.id }?.pinned == false, "\(final.map { $0.name })")
+    }
+}
+
+extension PortSelfTest {
+    private static func allEntries(_ entries: [PortMenuEntry]) -> [PortMenuEntry] {
+        entries.flatMap { entry -> [PortMenuEntry] in
+            switch entry {
+            case .row(_, let children), .group(_, _, let children):
+                return [entry] + allEntries(children)
+            default:
+                return [entry]
+            }
+        }
+    }
+
+    static func redaction(_ base: URL) {
+        let secret = "hunter2"
+        let cases: [(argv: [String], expected: String)] = [
+            (["node", "server.js", "--token", secret, "--port", "3000"], "node server.js --token *** --port 3000"),
+            (["node", "server.js", "--api-key=" + secret], "node server.js --api-key=***"),
+            (["env", "DB_PASSWORD=" + secret, "PORT=3000", "node", "x.js"], "env DB_PASSWORD=*** PORT=3000 node x.js"),
+            (["curl", "https://user:" + secret + "@host/x"], "curl https://user:***@host/x"),
+            (["curl", "-H", "Authorization: Bearer " + secret], "curl -H 'Authorization: Bearer ***'"),
+            (["python3", "app.py", "--client-secret", secret + " x"], "python3 app.py --client-secret ***"),
+            (["python3", "-m", "http.server", "8000", "--directory", "/x"], "python3 -m http.server 8000 --directory /x"),
+            (["node", "a.js", "--secret", "--verbose"], "node a.js --secret --verbose")
+        ]
+        for item in cases {
+            let got = PortCommandNormalizer.normalize(argv: item.argv)
+            check("redacción: \(item.expected)", got == item.expected && !got.contains(secret), "obtuvo '\(got)'")
+        }
+        check("redacción: un comando ya normalizado se redacta igual desde el texto",
+              PortRedaction.redact("npm run dev --token " + secret + " DB_PASS=" + secret) == "npm run dev --token *** DB_PASS=***")
+        check("redacción: el marcador se reconoce", PortRedaction.hasMarker("npm run dev --token ***") && !PortRedaction.hasMarker("npm run dev"))
+
+        guard let fixture = try? PortFixture.load(base.appendingPathComponent("npm-worker.json")) else { return }
+        var snapshot = fixture.snapshot
+        if let index = snapshot.processes.firstIndex(where: { $0.identity.pid == 200 }) {
+            snapshot.processes[index].argv = ["node", "/opt/homebrew/lib/node_modules/npm/bin/npm-cli.js", "run", "dev", "--", "--token", secret]
+        }
+        let env = PortEnvironment(fixture: fixture)
+        let rows = PortModel.rows(snapshot: snapshot, containers: [], env: env)
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ports-redact-\(getpid())")
+        try? FileManager.default.removeItem(at: dir)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("proyectos.json")
+        let registry = PortRegistry(url: file)
+        registry.observe(rows: rows)
+        registry.pin(rows[0].pinRequest!)
+        let onDisk = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        check("redacción: el registro en disco no contiene el secreto del argv", !onDisk.contains(secret) && onDisk.contains("--token ***"), onDisk)
+
+        let spec = PortMenuBuilder.build(rows: rows, records: registry.records, env: env, context: PortActionContext(myUID: 501))
+        let copied = allEntries(spec.entries).compactMap { entry -> String? in
+            if case .action(_, _, .copy(let text)) = entry, text.contains("npm") { return text }
+            return nil
+        }
+        check("redacción: Copiar comando entrega el comando sin el secreto", copied.count == 1 && !copied[0].contains(secret), "\(copied)")
+        let shown = PortMenuBuilder.text(of: spec)
+        check("redacción: el menú no muestra el secreto", !shown.contains(secret), shown)
+
+        var typed = ProjectRecord(
+            id: UUID(), name: "api", cwd: "/Users/t/dev/api", commandLine: "node server.js --token " + secret, shellMode: .login, env: [:],
+            expectedPorts: [3000], openURL: nil, source: .pinned, pinned: true, lastSeen: Date(timeIntervalSince1970: 1_800_000_000),
+            lastLaunch: nil, managed: nil
+        )
+        let header = PortLauncher.logHeader(for: typed)
+        check("redacción: el log no escribe el secreto del comando", !header.contains(secret) && header.contains("--token ***"), header)
+        let fallen = PortMenuBuilder.text(of: PortMenuBuilder.build(rows: [], records: [typed], env: PortEnvironment(home: "/Users/t", now: 1_800_000_000, exists: { _ in true }), context: PortActionContext(myUID: 501)))
+        check("redacción: el fijado caído no muestra el secreto", !fallen.contains(secret), fallen)
+        typed.commandLine = "node server.js --token ***"
+        let redacted = PortMenuBuilder.text(of: PortMenuBuilder.build(rows: [], records: [typed], env: PortEnvironment(home: "/Users/t", now: 1_800_000_000, exists: { _ in true }), context: PortActionContext(myUID: 501)))
+        check("redacción: un comando guardado sin su secreto no ofrece Lanzar y manda a editarlo",
+              !redacted.contains("> Lanzar") && redacted.contains("se guardó sin su secreto") && redacted.contains("> Editar comando…"), redacted)
     }
 }
