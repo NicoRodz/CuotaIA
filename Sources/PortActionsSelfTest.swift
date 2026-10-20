@@ -1077,6 +1077,50 @@ extension PortSelfTest {
                   finished && world.process(pid: second.identity.pid) == nil && reborn.map { world.process(pid: $0.pid) != nil } == true,
                   "segunda viva: \(world.process(pid: second.identity.pid) != nil), reiniciada viva: \(reborn.map { world.process(pid: $0.pid) != nil } ?? false)")
         }
+        // B murió desde su terminal: Cerrar en su fila vieja no toca a la instancia que reinició la app.
+        do {
+            let (world, runner, row, record, managed, _, _) = serializedBench()
+            let group = DispatchGroup()
+            var reborn: ProcIdentity?
+            group.enter()
+            runner.restart(key: record.id.uuidString, row: row, record: record, logsDirectory: "/tmp", table: world, managed: managed) { result in
+                if case .restarted(let launched) = result { reborn = launched.identity }
+                group.leave()
+            }
+            _ = group.wait(timeout: .now() + 10)
+            let second = world.spawnInstance(port: 47_101)
+            let secondRow = PortModel.rows(
+                snapshot: PortSnapshot(takenAt: 0, listeners: [RawListener(identity: second.identity, port: 47_101, address: "127.0.0.1")], processes: [second]),
+                containers: [], env: PortEnvironment(home: "/Users/t", now: 0, exists: { _ in false })
+            )[0]
+            _ = world.send(SIGTERM, to: second.identity.pid)
+            var refused = false
+            group.enter()
+            runner.kill(key: record.id.uuidString, row: secondRow, table: world, managed: managed) { result in
+                if case .refused = result { refused = true }
+                group.leave()
+            }
+            _ = group.wait(timeout: .now() + 10)
+            check("acciones: Cerrar en la fila vieja de una instancia que murió da «ya no corre» y no toca a la reiniciada",
+                  refused && reborn.map { world.process(pid: $0.pid) != nil } == true,
+                  "rechazado \(refused), reiniciada viva: \(reborn.map { world.process(pid: $0.pid) != nil } ?? false)")
+        }
+        // Cadena de reemplazos A→A'→A'': la fila vieja de A llega hasta la última instancia.
+        do {
+            let (world, runner, row, record, managed, _, _) = serializedBench()
+            let group = DispatchGroup()
+            for _ in 0..<2 {
+                group.enter()
+                runner.restart(key: record.id.uuidString, row: row, record: record, logsDirectory: "/tmp", table: world, managed: managed) { _ in group.leave() }
+            }
+            _ = group.wait(timeout: .now() + 10)
+            let before = world.instances
+            group.enter()
+            runner.kill(key: record.id.uuidString, row: row, table: world, managed: managed) { _ in group.leave() }
+            let finished = group.wait(timeout: .now() + 10) == .success
+            check("acciones: la fila vieja sigue la cadena de dos reemplazos y mata a la última instancia",
+                  finished && before == 1 && world.instances == 0, "antes \(before), después \(world.instances)")
+        }
         // Matar y luego Reiniciar con la fila vieja: se respeta el orden y queda 1.
         do {
             let (world, runner, row, record, managed, _, _) = serializedBench()
