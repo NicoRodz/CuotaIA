@@ -936,6 +936,7 @@ private final class WorldTable: ProcessTable {
     private var alive: [Int32: PortProcess] = [:]
     private var next: Int32 = 40_000
     private(set) var spawned = 0
+    private var ports: [Int32: UInt16] = [:]
     /// Lo que tarda una señal en hacer efecto: abre la ventana donde dos acciones se pisan.
     var signalDelay: TimeInterval = 0
 
@@ -946,7 +947,7 @@ private final class WorldTable: ProcessTable {
     }
 
     @discardableResult
-    func spawnInstance() -> PortProcess {
+    func spawnInstance(port: UInt16 = 47_100) -> PortProcess {
         lock.lock()
         defer { lock.unlock() }
         next += 1
@@ -956,6 +957,7 @@ private final class WorldTable: ProcessTable {
             name: "node", path: "/opt/homebrew/bin/node", argv: ["node", "server.js"], cwd: "/Users/t/dev/x", env: [:]
         )
         alive[next] = process
+        ports[next] = port
         return process
     }
 
@@ -988,7 +990,7 @@ private final class WorldTable: ProcessTable {
     func isPortOpen(_ port: UInt16, hosts: [String]) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        return !alive.isEmpty
+        return alive.keys.contains { ports[$0] == port }
     }
 }
 
@@ -1051,6 +1053,29 @@ extension PortSelfTest {
             runner.kill(key: record.id.uuidString, row: row, table: world, managed: managed) { _ in group.leave() }
             let finished = group.wait(timeout: .now() + 10) == .success
             check("acciones: Matar justo después de Reiniciar deja 0 instancias", finished && world.instances == 0, "instancias \(world.instances), lanzadas \(world.spawned)")
+        }
+        // Dos instancias del mismo proyecto: Cerrar en la segunda no toca a la que reinició la app.
+        do {
+            let (world, runner, row, record, managed, _, _) = serializedBench()
+            let group = DispatchGroup()
+            var reborn: ProcIdentity?
+            group.enter()
+            runner.restart(key: record.id.uuidString, row: row, record: record, logsDirectory: "/tmp", table: world, managed: managed) { result in
+                if case .restarted(let launched) = result { reborn = launched.identity }
+                group.leave()
+            }
+            _ = group.wait(timeout: .now() + 10)
+            let second = world.spawnInstance(port: 47_101)
+            let secondRow = PortModel.rows(
+                snapshot: PortSnapshot(takenAt: 0, listeners: [RawListener(identity: second.identity, port: 47_101, address: "127.0.0.1")], processes: [second]),
+                containers: [], env: PortEnvironment(home: "/Users/t", now: 0, exists: { _ in false })
+            )[0]
+            group.enter()
+            runner.kill(key: record.id.uuidString, row: secondRow, table: world, managed: managed) { _ in group.leave() }
+            let finished = group.wait(timeout: .now() + 10) == .success
+            check("acciones: Cerrar en la segunda instancia mata a esa y deja viva a la que reinició la app",
+                  finished && world.process(pid: second.identity.pid) == nil && reborn.map { world.process(pid: $0.pid) != nil } == true,
+                  "segunda viva: \(world.process(pid: second.identity.pid) != nil), reiniciada viva: \(reborn.map { world.process(pid: $0.pid) != nil } ?? false)")
         }
         // Matar y luego Reiniciar con la fila vieja: se respeta el orden y queda 1.
         do {
