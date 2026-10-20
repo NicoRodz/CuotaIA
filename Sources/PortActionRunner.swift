@@ -67,7 +67,58 @@ final class PortActionRunner {
         case failed(String)
     }
 
+    // MARK: Un candado por proyecto
+
+    private let gate = NSLock()
+    private var pending: [String: [(@escaping () -> Void) -> Void]] = [:]
+    private var latest: [String: ProcIdentity] = [:]
+
+    /// Hay una acción en curso sobre este proyecto: la siguiente se encola y espera su turno.
+    func isBusy(_ key: String) -> Bool {
+        gate.lock()
+        defer { gate.unlock() }
+        return pending[key] != nil
+    }
+
+    private func enqueue(_ key: String, _ operation: @escaping (@escaping () -> Void) -> Void) {
+        gate.lock()
+        if pending[key] != nil {
+            pending[key]?.append(operation)
+            gate.unlock()
+            return
+        }
+        pending[key] = []
+        gate.unlock()
+        run(key, operation)
+    }
+
+    private func run(_ key: String, _ operation: (@escaping () -> Void) -> Void) {
+        operation { [self] in
+            gate.lock()
+            guard let next = pending[key]?.first else {
+                pending[key] = nil
+                gate.unlock()
+                return
+            }
+            pending[key]?.removeFirst()
+            gate.unlock()
+            run(key, next)
+        }
+    }
+
+    /// Si una acción previa de este proyecto lanzó una instancia, esa es el blanco, no la fila del escaneo viejo.
+    private func target(_ row: PortRow, key: String, table: ProcessTable) -> PortRow {
+        gate.lock()
+        let identity = latest[key]
+        gate.unlock()
+        guard let identity = identity, let process = table.process(pid: identity.pid), process.identity == identity else {
+            return row
+        }
+        return PortRow.synthetic(process: process, ports: row.ports, addresses: row.addresses)
+    }
+
     /// Mata con el plan de Matar, espera a que cierre y lanza de nuevo desde el registro (sin forzar).
+    /// Las señales y el spawn van por `control`, las esperas por `waits`; un proyecto, una acción a la vez.
     func restart(
         key: String,
         row: PortRow,
@@ -77,27 +128,43 @@ final class PortActionRunner {
         managed: @escaping () -> Set<ProcIdentity>,
         completion: @escaping (PortLauncher.RestartResult) -> Void
     ) {
-        waits.async { [self] in
-            let plan = PortKill.plan(row: row, table: table, managed: managed())
-            guard plan.mode != .refused else {
-                completion(.refused(plan.reason))
-                return
-            }
-            let report = PortKill.signal(SIGTERM, plan: plan, table: table)
-            guard report.failed.isEmpty else {
-                completion(.failed(report.failed.joined(separator: "\n")))
-                return
-            }
-            guard PortKill.waitForClose(plan: plan, table: table) else {
-                completion(.stillOpen(plan))
-                return
-            }
-            do {
-                let launched = try spawn(record, logsDirectory)
-                adopt(record.id, launched.identity)
-                completion(.restarted(launched))
-            } catch {
-                completion(.failed("\(error)"))
+        enqueue(key) { [self] done in
+            control.async { [self] in
+                let plan = PortKill.plan(row: target(row, key: key, table: table), table: table, managed: managed())
+                if plan.mode == .refused, !plan.gone {
+                    completion(.refused(plan.reason))
+                    done()
+                    return
+                }
+                if plan.mode != .refused {
+                    let report = PortKill.signal(SIGTERM, plan: plan, table: table)
+                    guard report.failed.isEmpty else {
+                        completion(.failed(report.failed.joined(separator: "\n")))
+                        done()
+                        return
+                    }
+                }
+                waits.async { [self] in
+                    let closed = plan.mode == .refused || PortKill.waitForClose(plan: plan, table: table)
+                    guard closed else {
+                        completion(.stillOpen(plan))
+                        done()
+                        return
+                    }
+                    control.async { [self] in
+                        do {
+                            let launched = try spawn(record, logsDirectory)
+                            adopt(record.id, launched.identity)
+                            gate.lock()
+                            latest[key] = launched.identity
+                            gate.unlock()
+                            completion(.restarted(launched))
+                        } catch {
+                            completion(.failed("\(error)"))
+                        }
+                        done()
+                    }
+                }
             }
         }
     }
@@ -110,18 +177,25 @@ final class PortActionRunner {
         managed: @escaping () -> Set<ProcIdentity>,
         completion: @escaping (KillResult) -> Void
     ) {
-        waits.async {
-            let plan = PortKill.plan(row: row, table: table, managed: managed())
-            guard plan.mode != .refused else {
-                completion(.refused(plan.reason))
-                return
+        enqueue(key) { [self] done in
+            control.async { [self] in
+                let plan = PortKill.plan(row: target(row, key: key, table: table), table: table, managed: managed())
+                guard plan.mode != .refused else {
+                    completion(.refused(plan.reason))
+                    done()
+                    return
+                }
+                let report = PortKill.signal(SIGTERM, plan: plan, table: table)
+                guard report.failed.isEmpty else {
+                    completion(.failed(report.failed.joined(separator: "\n")))
+                    done()
+                    return
+                }
+                waits.async {
+                    completion(PortKill.waitForClose(plan: plan, table: table) ? .closed(plan) : .stillOpen(plan))
+                    done()
+                }
             }
-            let report = PortKill.signal(SIGTERM, plan: plan, table: table)
-            guard report.failed.isEmpty else {
-                completion(.failed(report.failed.joined(separator: "\n")))
-                return
-            }
-            completion(PortKill.waitForClose(plan: plan, table: table) ? .closed(plan) : .stillOpen(plan))
         }
     }
 }

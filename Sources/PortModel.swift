@@ -567,3 +567,17 @@ enum PortFormat {
         text.count <= limit ? text : String(text.prefix(limit - 1)) + "…"
     }
 }
+
+
+extension PortRow {
+    /// Una fila para un proceso que la app acaba de lanzar y aún no pasó por un escaneo.
+    static func synthetic(process: PortProcess, ports: [UInt16], addresses: [String]) -> PortRow {
+        PortRow(
+            id: "\(process.identity.pid):\(process.identity.startMicros):\(ports.first ?? 0)", ports: ports,
+            identities: [process.identity], category: .dev, exposure: .local, addresses: addresses, process: process,
+            launcher: process, project: nil, container: nil, brewFormula: nil, isOrphan: false,
+            commandLine: PortCommandNormalizer.normalize(argv: process.argv), cwd: process.cwd,
+            startedAt: TimeInterval(process.identity.startMicros) / 1_000_000
+        )
+    }
+}

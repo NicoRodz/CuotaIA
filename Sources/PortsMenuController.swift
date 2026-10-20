@@ -522,6 +522,7 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
         }
         let logs = PortLogs.directory(home: env.home)
         supervisor.manualStop(record.id, releaseManaged: false)
+        noteQueued(record.id.uuidString, name: record.name)
         runner.restart(
             key: record.id.uuidString, row: row, record: record, logsDirectory: logs,
             managed: { [registry] in Set(registry.records.compactMap { $0.managed }) }
@@ -537,6 +538,13 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
                 self?.tell("No se pudo reiniciar :\(ref.port)", reason)
             }
             DispatchQueue.main.async { self?.refresh() }
+        }
+    }
+
+    /// Si ya hay una acción sobre el mismo proyecto, esta se encola; se avisa en vez de callar.
+    private func noteQueued(_ key: String, name: String) {
+        if runner.isBusy(key) {
+            Notifier.shared.notify(title: "\(name): acción en cola", body: "Ya hay una acción en curso sobre este proyecto; esta espera su turno.")
         }
     }
 
@@ -583,8 +591,10 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
         if let record = row.record(in: registry.records) {
             supervisor.manualStop(record.id)
         }
+        let killKey = row.record(in: registry.records)?.id.uuidString ?? row.id
+        noteQueued(killKey, name: ref.name)
         runner.kill(
-            key: row.record(in: registry.records)?.id.uuidString ?? row.id, row: row,
+            key: killKey, row: row,
             managed: { [registry] in Set(registry.records.compactMap { $0.managed }) }
         ) { [weak self] result in
             switch result {

@@ -145,6 +145,8 @@ struct KillPlan {
     var members: [PortProcess]
     /// Por qué se eligió ese modo, o por qué se rechazó.
     var reason: String
+    /// Rechazado porque ningún dueño sigue vivo: no hay nada que señalar.
+    var gone = false
 }
 
 struct SignalReport: Equatable {
@@ -188,7 +190,9 @@ enum PortKill {
             owners.append(live)
         }
         guard !owners.isEmpty else {
-            return refuse("el proceso ya no corre")
+            var plan = refuse("el proceso ya no corre")
+            plan.gone = true
+            return plan
         }
         if owners.contains(where: { $0.identity.pid <= 1 || $0.identity.pid == selfPid }) {
             return refuse("no se señala a launchd ni a CuotaIA")
