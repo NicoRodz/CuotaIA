@@ -1,0 +1,247 @@
+import Foundation
+
+enum ShellMode: String, Codable {
+    /// `-l`: carga `.zprofile`.
+    case login
+    /// `-il`: carga también `.zshrc`.
+    case interactive
+}
+
+enum RecordSource: String, Codable {
+    case inferred, pinned, wrapper
+}
+
+/// Un proyecto Dev recordado: lo que hace falta para reconocerlo y, más adelante, relanzarlo.
+struct ProjectRecord: Codable, Equatable {
+    var id: UUID
+    var name: String
+    var cwd: String
+    /// Quoting POSIX, tal como lo normaliza `PortCommandNormalizer`.
+    var commandLine: String
+    var shellMode: ShellMode
+    /// Ya filtrado: lista blanca y lista negra que siempre gana.
+    var env: [String: String]
+    var expectedPorts: [UInt16]
+    var openURL: String?
+    var source: RecordSource
+    var pinned: Bool
+    var lastSeen: Date
+    var lastLaunch: Date?
+    var managed: ProcIdentity?
+}
+
+/// Datos mínimos para fijar una fila; el menú los lleva en la acción.
+struct PinRequest: Codable, Equatable {
+    var name: String
+    var cwd: String
+    var commandLine: String
+    var ports: [UInt16]
+    var env: [String: String]
+}
+
+private struct RegistryFile: Codable {
+    var schemaVersion: Int
+    var projects: [ProjectRecord]
+}
+
+/// `proyectos.json`: captura inferida de cada escaneo y Fijar, con escritura atómica y permisos 0600.
+final class PortRegistry {
+    static let schemaVersion = 1
+    static let expiry: TimeInterval = 30 * 86_400
+    /// `lastSeen` se refresca en memoria en cada escaneo, pero a disco solo cada tanto.
+    static let saveInterval: TimeInterval = 600
+
+    static var defaultURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/CuotaIA/proyectos.json")
+    }
+
+    let url: URL
+    private let now: () -> Date
+    private let lock = NSLock()
+    private var projects: [ProjectRecord] = []
+    private var lastSave = Date.distantPast
+    private var dirty = false
+
+    init(url: URL = PortRegistry.defaultURL, now: @escaping () -> Date = Date.init) {
+        self.url = url
+        self.now = now
+        load()
+    }
+
+    var records: [ProjectRecord] {
+        lock.lock()
+        defer { lock.unlock() }
+        return projects
+    }
+
+    // MARK: Lectura y escritura
+
+    private func load() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = try? Data(contentsOf: url) else {
+            return
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let file = try? decoder.decode(RegistryFile.self, from: data),
+              file.schemaVersion <= PortRegistry.schemaVersion else {
+            // Ilegible o de una versión más nueva: se aparta en vez de pisarlo.
+            let aside = url.deletingLastPathComponent()
+                .appendingPathComponent("proyectos.json.ilegible-\(Int(now().timeIntervalSince1970))-\(UUID().uuidString.prefix(6))")
+            try? FileManager.default.moveItem(at: url, to: aside)
+            return
+        }
+        projects = file.projects
+        if dropExpired() {
+            writeLocked()
+        }
+    }
+
+    /// tmp + rename con permisos 0600, para no dejar un JSON a medias si el proceso muere.
+    private func writeLocked() {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(RegistryFile(schemaVersion: PortRegistry.schemaVersion, projects: projects)) else {
+            return
+        }
+        let directory = url.deletingLastPathComponent()
+        let temporary = directory.appendingPathComponent(".proyectos.json.tmp-\(getpid())")
+        do {
+            try FileManager.default.createDirectory(
+                at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+            )
+            guard FileManager.default.createFile(
+                atPath: temporary.path, contents: data, attributes: [.posixPermissions: 0o600]
+            ) else {
+                return
+            }
+            if rename(temporary.path, url.path) != 0 {
+                try? FileManager.default.removeItem(at: temporary)
+                return
+            }
+            lastSave = now()
+            dirty = false
+        } catch {
+            try? FileManager.default.removeItem(at: temporary)
+        }
+    }
+
+    /// Quita los inferidos sin fijar que no se ven hace 30 días.
+    @discardableResult
+    private func dropExpired() -> Bool {
+        let limit = now().addingTimeInterval(-PortRegistry.expiry)
+        let before = projects.count
+        projects.removeAll { !$0.pinned && $0.lastSeen < limit }
+        return projects.count != before
+    }
+
+    // MARK: Captura inferida
+
+    /// El registro de un escaneo: cada fila Dev actualiza o crea su proyecto, por cwd + comando.
+    func observe(rows: [PortRow]) {
+        lock.lock()
+        defer { lock.unlock() }
+        var structural = dropExpired()
+        let current = now()
+        for row in rows where row.category == .dev {
+            guard let cwd = row.cwd, !row.commandLine.isEmpty else {
+                continue
+            }
+            let env = PortEnvFilter.filter(row.launcher?.env ?? row.process?.env ?? [:])
+            if let index = projects.firstIndex(where: { $0.cwd == cwd && $0.commandLine == row.commandLine }) {
+                projects[index].lastSeen = current
+                let ports = Array(Set(projects[index].expectedPorts + row.ports)).sorted()
+                if ports != projects[index].expectedPorts {
+                    projects[index].expectedPorts = ports
+                    structural = true
+                }
+                if env != projects[index].env, !env.isEmpty {
+                    projects[index].env = env
+                    structural = true
+                }
+                dirty = true
+            } else {
+                projects.append(
+                    ProjectRecord(
+                        id: UUID(),
+                        name: row.project?.name ?? row.processName,
+                        cwd: cwd,
+                        commandLine: row.commandLine,
+                        shellMode: .login,
+                        env: env,
+                        expectedPorts: row.ports.sorted(),
+                        openURL: nil,
+                        source: .inferred,
+                        pinned: false,
+                        lastSeen: current,
+                        lastLaunch: nil,
+                        managed: nil
+                    )
+                )
+                structural = true
+            }
+        }
+        if structural || (dirty && current.timeIntervalSince(lastSave) >= PortRegistry.saveInterval) {
+            writeLocked()
+        }
+    }
+
+    // MARK: Fijar
+
+    /// Fija el proyecto de una fila: lo busca por cwd + comando o lo crea ya fijado.
+    func pin(_ request: PinRequest) {
+        lock.lock()
+        defer { lock.unlock() }
+        let env = PortEnvFilter.filter(request.env)
+        if let index = projects.firstIndex(where: { $0.cwd == request.cwd && $0.commandLine == request.commandLine }) {
+            projects[index].pinned = true
+            projects[index].source = projects[index].source == .wrapper ? .wrapper : .pinned
+            projects[index].expectedPorts = Array(Set(projects[index].expectedPorts + request.ports)).sorted()
+        } else {
+            projects.append(
+                ProjectRecord(
+                    id: UUID(), name: request.name, cwd: request.cwd, commandLine: request.commandLine,
+                    shellMode: .login, env: env, expectedPorts: request.ports.sorted(), openURL: nil,
+                    source: .pinned, pinned: true, lastSeen: now(), lastLaunch: nil, managed: nil
+                )
+            )
+        }
+        writeLocked()
+    }
+
+    /// Desfija; el registro queda como inferido y vuelve a expirar a los 30 días.
+    func unpin(id: UUID) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let index = projects.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        projects[index].pinned = false
+        projects[index].source = .inferred
+        writeLocked()
+    }
+}
+
+extension PortRow {
+    /// Datos para fijar esta fila, o nil si no es un Dev con comando y carpeta.
+    var pinRequest: PinRequest? {
+        guard category == .dev, let cwd = cwd, !commandLine.isEmpty else {
+            return nil
+        }
+        return PinRequest(
+            name: project?.name ?? processName,
+            cwd: cwd,
+            commandLine: commandLine,
+            ports: ports,
+            env: launcher?.env ?? process?.env ?? [:]
+        )
+    }
+
+    /// El registro que corresponde a esta fila, por cwd + comando.
+    func record(in records: [ProjectRecord]) -> ProjectRecord? {
+        records.first { $0.cwd == cwd && $0.commandLine == commandLine }
+    }
+}

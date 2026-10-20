@@ -15,10 +15,17 @@ enum PortsCLI {
         case "--ports-menu-dump":
             let app = NSApplication.shared
             app.setActivationPolicy(.accessory)
-            print(PortsMenuController().menuOutline(wait: 2))
+            // El registro va a un archivo temporal: la verificación no escribe en el real.
+            let registry = PortRegistry(
+                url: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ports-menu-dump-\(getpid()).json")
+            )
+            defer { try? FileManager.default.removeItem(at: registry.url) }
+            print(PortsMenuController(registry: registry).menuOutline(wait: 2))
             return 0
         case "--ports-probe":
             return probe(Array(args.dropFirst()))
+        case "--ports-registry":
+            return registry(Array(args.dropFirst()))
         case "--ports-selftest":
             return PortSelfTest.run(directory: args.count > 1 ? args[1] : fixturesDirectory())
         default:
@@ -100,6 +107,58 @@ enum PortsCLI {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         print(String(decoding: (try? encoder.encode(result)) ?? Data(), as: UTF8.self))
         return result.kind == .unreachable ? 1 : 0
+    }
+
+    /// Lista un `proyectos.json`; con `--file` y `--observe` o `--pin` también escribe en ese archivo.
+    private static func registry(_ args: [String]) -> Int32 {
+        var url = PortRegistry.defaultURL
+        if let index = args.firstIndex(of: "--file"), index + 1 < args.count {
+            url = URL(fileURLWithPath: args[index + 1])
+        }
+        let writes = args.contains("--observe") || args.contains("--pin") || args.contains("--unpin")
+        if writes && !args.contains("--file") {
+            fputs("--observe, --pin y --unpin exigen --file <ruta>: la CLI no escribe en el registro real\n", stderr)
+            return 2
+        }
+        let registry = PortRegistry(url: url)
+        if writes {
+            let env = PortEnvironment.live()
+            guard let snapshot = try? LivePortSource().snapshot() else {
+                return 1
+            }
+            let rows = PortModel.rows(snapshot: snapshot, containers: [], env: env)
+            if args.contains("--observe") {
+                registry.observe(rows: rows)
+            }
+            for (flag, pin) in [("--pin", true), ("--unpin", false)] {
+                guard let index = args.firstIndex(of: flag), index + 1 < args.count, let port = UInt16(args[index + 1]) else {
+                    continue
+                }
+                guard let row = rows.first(where: { $0.ports.contains(port) }) else {
+                    fputs("nada escucha en :\(port)\n", stderr)
+                    return 1
+                }
+                if pin {
+                    guard let request = row.pinRequest else {
+                        fputs(":\(port) no es un Dev con comando y carpeta\n", stderr)
+                        return 1
+                    }
+                    registry.pin(request)
+                } else if let record = row.record(in: registry.records) {
+                    registry.unpin(id: record.id)
+                }
+            }
+        }
+        print("archivo: \(url.path)")
+        for record in registry.records {
+            print(
+                "\(record.pinned ? "FIJADO " : "       ")\(record.source.rawValue.padding(toLength: 9, withPad: " ", startingAt: 0))" +
+                    "\(record.name) :\(record.expectedPorts.map(String.init).joined(separator: ",")) " +
+                    "cmd=\(PortFormat.truncate(record.commandLine, to: 60)) cwd=\(record.cwd) env=\(record.env)"
+            )
+        }
+        print("\(registry.records.count) registros")
+        return 0
     }
 
     /// Dibuja el menú como texto desde un fixture JSON, o desde la máquina real con `--live`.

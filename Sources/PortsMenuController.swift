@@ -10,11 +10,15 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
     private var spec = PortMenuSpec(entries: [], devCount: 0, alert: false)
     private var env = PortEnvironment.live()
     private let probeCache = ProbeCache()
+    private let registry: PortRegistry
+    private var rows: [PortRow] = []
+    private var probes: [String: ProbeResult] = [:]
     private var timer: Timer?
     private var isScanning = false
     private var menuIsOpen = false
 
-    override init() {
+    init(registry: PortRegistry = PortRegistry()) {
+        self.registry = registry
         super.init()
         item.autosaveName = "CuotaIAPuertos"
         menu.autoenablesItems = false
@@ -43,23 +47,31 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
             let rows = (try? LivePortSource().snapshot()).map {
                 PortModel.rows(snapshot: $0, containers: [], env: environment)
             } ?? []
+            self.registry.observe(rows: rows)
             // Se pinta primero con lo ya sondeado y luego con lo que traiga la sonda.
             let cached = PortProbe.cached(rows, cache: self.probeCache)
-            self.publish(PortMenuBuilder.build(rows: rows, probes: cached, env: environment), environment, done: false)
+            self.publish(rows, cached, environment, done: false)
             let probes = PortProbe.probeAll(rows, cache: self.probeCache)
-            self.publish(PortMenuBuilder.build(rows: rows, probes: probes, env: environment), environment, done: true)
+            self.publish(rows, probes, environment, done: true)
         }
     }
 
-    private func publish(_ spec: PortMenuSpec, _ environment: PortEnvironment, done: Bool) {
+    private func publish(_ rows: [PortRow], _ probes: [String: ProbeResult], _ environment: PortEnvironment, done: Bool) {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             if done {
                 self.isScanning = false
             }
+            self.rows = rows
+            self.probes = probes
             self.env = environment
-            self.apply(spec)
+            self.respec()
         }
+    }
+
+    /// Rearma el spec con el último snapshot y los registros vigentes.
+    private func respec() {
+        apply(PortMenuBuilder.build(rows: rows, probes: probes, records: registry.records, env: env))
     }
 
     /// Pinta el último snapshot de inmediato y pide uno nuevo; si cambia, se actualiza abierto.
@@ -315,6 +327,12 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
             NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: path)
         case .refresh:
             refresh()
+        case .pin(let request):
+            registry.pin(request)
+            respec()
+        case .unpin(let id):
+            registry.unpin(id: id)
+            respec()
         }
     }
 }

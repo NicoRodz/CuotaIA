@@ -11,5 +11,7 @@ Proyectos
         > Abrir  http://localhost:5173
         > Copiar URL
         > Mostrar en Finder
+      ---
+        > Fijar proyecto
 ---
   > Refrescar

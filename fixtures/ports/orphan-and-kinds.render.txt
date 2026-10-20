@@ -12,6 +12,8 @@ Proyectos
         > Abrir  http://localhost:3000
         > Copiar URL
         > Mostrar en Finder
+      ---
+        > Fijar proyecto
   ● 8765  Python ▸
       ● 8765  Python
       ---
@@ -23,6 +25,8 @@ Proyectos
         > Abrir  http://localhost:8765
         > Copiar URL
         > Mostrar en Finder
+      ---
+        > Fijar proyecto
 ---
 Servicios
   ● 5432  postgresql@16 (brew) ▸

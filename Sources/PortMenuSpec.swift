@@ -6,6 +6,8 @@ enum PortAction: Equatable {
     case copy(String)
     case revealInFinder(String)
     case refresh
+    case pin(PinRequest)
+    case unpin(UUID)
 }
 
 /// Texto de una fila del menú, separado en piezas para pintarlo con atributos.
@@ -87,16 +89,23 @@ enum PortMenuBuilder {
         }
     }
 
-    static func build(rows: [PortRow], probes: [String: ProbeResult] = [:], env: PortEnvironment) -> PortMenuSpec {
+    static func build(
+        rows: [PortRow],
+        probes: [String: ProbeResult] = [:],
+        records: [ProjectRecord] = [],
+        env: PortEnvironment
+    ) -> PortMenuSpec {
         var entries: [PortMenuEntry] = []
         let dev = rows.filter { $0.category == .dev }
         let services = rows.filter { $0.category == .service }
         let apps = rows.filter { $0.category == .app }
         let system = rows.filter { $0.category == .system }
 
-        if !dev.isEmpty {
+        let fallen = fallenPinned(rows: dev, records: records)
+        if !dev.isEmpty || !fallen.isEmpty {
             entries.append(.header("Proyectos"))
-            entries.append(contentsOf: dev.map { entry(for: $0, probe: probes[$0.id], env: env) })
+            entries.append(contentsOf: dev.map { entry(for: $0, probe: probes[$0.id], records: records, env: env) })
+            entries.append(contentsOf: fallen.map { fallenEntry($0, env: env) })
         }
         if !services.isEmpty {
             if !entries.isEmpty {
@@ -104,7 +113,7 @@ enum PortMenuBuilder {
             }
             let hasDocker = services.contains { $0.container != nil }
             entries.append(.header(hasDocker ? "Servicios · Docker" : "Servicios"))
-            entries.append(contentsOf: services.map { entry(for: $0, probe: probes[$0.id], env: env) })
+            entries.append(contentsOf: services.map { entry(for: $0, probe: probes[$0.id], records: records, env: env) })
         }
         if !apps.isEmpty || !system.isEmpty {
             if !entries.isEmpty {
@@ -115,7 +124,7 @@ enum PortMenuBuilder {
                     .group(
                         title: "Apps",
                         detail: count(apps),
-                        children: apps.map { entry(for: $0, probe: probes[$0.id], env: env) }
+                        children: apps.map { entry(for: $0, probe: probes[$0.id], records: records, env: env) }
                     )
                 )
             }
@@ -124,7 +133,7 @@ enum PortMenuBuilder {
                     .group(
                         title: "Sistema",
                         detail: count(system),
-                        children: system.map { entry(for: $0, probe: probes[$0.id], env: env) }
+                        children: system.map { entry(for: $0, probe: probes[$0.id], records: records, env: env) }
                     )
                 )
             }
@@ -138,7 +147,7 @@ enum PortMenuBuilder {
         return PortMenuSpec(
             entries: entries,
             devCount: dev.count,
-            alert: dev.contains { $0.exposure == .lan }
+            alert: dev.contains { $0.exposure == .lan } || !fallen.isEmpty
         )
     }
 
@@ -189,9 +198,18 @@ enum PortMenuBuilder {
         )
     }
 
-    static func entry(for row: PortRow, probe: ProbeResult?, env: PortEnvironment) -> PortMenuEntry {
-        let label = label(for: row, probe: probe)
-        return .row(label, children: details(for: row, label: label, probe: probe, env: env))
+    static func entry(
+        for row: PortRow,
+        probe: ProbeResult?,
+        records: [ProjectRecord],
+        env: PortEnvironment
+    ) -> PortMenuEntry {
+        let record = row.record(in: records)
+        var label = label(for: row, probe: probe)
+        if record?.pinned == true {
+            label.badges.append("FIJADO")
+        }
+        return .row(label, children: details(for: row, label: label, probe: probe, record: record, env: env))
     }
 
     /// Submenú de solo lectura: datos deshabilitados y las acciones que no cambian nada.
@@ -199,6 +217,7 @@ enum PortMenuBuilder {
         for row: PortRow,
         label: PortRowLabel,
         probe: ProbeResult?,
+        record: ProjectRecord?,
         env: PortEnvironment
     ) -> [PortMenuEntry] {
         var items: [PortMenuEntry] = [.title(label), .separator]
@@ -243,7 +262,49 @@ enum PortMenuBuilder {
             items.append(.separator)
             items.append(contentsOf: actions)
         }
+        if let record = record, record.pinned {
+            items.append(.separator)
+            items.append(.action(title: "Desfijar proyecto", hint: nil, .unpin(record.id)))
+        } else if let request = row.pinRequest {
+            items.append(.separator)
+            items.append(.action(title: "Fijar proyecto", hint: nil, .pin(request)))
+        }
         return items
+    }
+
+    /// Fijados que no tienen ninguna fila Dev viva con el mismo cwd + comando.
+    static func fallenPinned(rows: [PortRow], records: [ProjectRecord]) -> [ProjectRecord] {
+        records.filter { record in
+            record.pinned && !rows.contains { $0.cwd == record.cwd && $0.commandLine == record.commandLine }
+        }
+    }
+
+    static func fallenEntry(_ record: ProjectRecord, env: PortEnvironment) -> PortMenuEntry {
+        let ports = record.expectedPorts.map { ":\($0)" }.joined(separator: " ")
+        let label = PortRowLabel(
+            running: false,
+            port: "",
+            text: record.name,
+            dim: "\(ports) detenido",
+            quote: nil,
+            badges: ["FIJADO"]
+        )
+        let expected = record.expectedPorts.map(String.init).joined(separator: ", ")
+        var items: [PortMenuEntry] = [
+            .title(label),
+            .separator,
+            .info("Fijado caído: esperaba :\(expected), último visto hace \(PortFormat.uptime(env.now - record.lastSeen.timeIntervalSince1970))", mono: false),
+            .info("cmd: " + PortFormat.truncate(record.commandLine, to: 110), mono: true),
+            .info("cwd: " + PortFormat.shortPath(record.cwd, home: env.home), mono: true),
+            .separator,
+            .action(title: "Mostrar en Finder", hint: nil, .revealInFinder(record.cwd)),
+            .separator,
+            .action(title: "Desfijar proyecto", hint: nil, .unpin(record.id))
+        ]
+        if !env.exists(record.cwd) {
+            items.insert(.info("La carpeta ya no existe", mono: false), at: 5)
+        }
+        return .row(label, children: items)
     }
 
     /// La carpeta del proyecto, o el `.app` si la fila es una aplicación.
@@ -265,7 +326,11 @@ enum PortMenuBuilder {
     }
 
     static func plain(_ label: PortRowLabel) -> String {
-        var parts = [label.running ? "●" : "○", label.port.padding(toLength: 5, withPad: " ", startingAt: 0), label.text]
+        var parts = [label.running ? "●" : "○"]
+        if !label.port.isEmpty {
+            parts.append(label.port.padding(toLength: 5, withPad: " ", startingAt: 0))
+        }
+        parts.append(label.text)
         if let dim = label.dim {
             parts.append(dim)
         }

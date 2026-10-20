@@ -61,6 +61,7 @@ enum PortSelfTest {
         fixtures(directory: directory)
         probeFixtures(directory: directory + "/probe")
         probeInMenu(directory: directory)
+        registry(directory: directory)
         print("selftest: \(passed) ok, \(failed) fallas")
         return failed == 0 ? 0 : 1
     }
@@ -161,6 +162,102 @@ enum PortSelfTest {
         check("la DB por nombre no se sondea", postgres.map { PortProbe.probe(row: $0).kind == .skipped } ?? false)
         let helper = kindRows.first { $0.category == .app }
         check("Apps no entran a la sonda", helper.map { !PortProbe.shouldProbe($0) } ?? false)
+    }
+
+    private final class Clock {
+        var date = Date(timeIntervalSince1970: 1_800_000_000)
+    }
+
+    /// Registro: merge por cwd + comando, expiración, Fijar, filtro de env, escritura y archivo ilegible.
+    private static func registry(directory: String) {
+        let base = URL(fileURLWithPath: directory)
+        guard let fixture = try? PortFixture.load(base.appendingPathComponent("npm-worker.json")) else {
+            check("fixture para el registro", false)
+            return
+        }
+        let env = PortEnvironment(fixture: fixture)
+        let rows = PortModel.rows(snapshot: fixture.snapshot, containers: [], env: env)
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ports-selftest-\(getpid())")
+        try? FileManager.default.removeItem(at: dir)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("proyectos.json")
+        let clock = Clock()
+        let registry = PortRegistry(url: file, now: { clock.date })
+
+        registry.observe(rows: rows)
+        check("registro: un escaneo crea un inferido", registry.records.count == 1
+              && registry.records[0].source == .inferred && !registry.records[0].pinned
+              && registry.records[0].commandLine == "npm run dev" && registry.records[0].expectedPorts == [5173],
+              "\(registry.records)")
+
+        var second = rows[0]
+        second.ports = [5174]
+        registry.observe(rows: [second])
+        check("registro: mismo cwd + comando suma puertos sin duplicar", registry.records.count == 1
+              && registry.records[0].expectedPorts == [5173, 5174], "\(registry.records)")
+
+        var other = rows[0]
+        other.commandLine = "npm run storybook"
+        registry.observe(rows: [other])
+        check("registro: otro comando es otro registro", registry.records.count == 2)
+
+        var dirtyEnv = rows[0]
+        dirtyEnv.commandLine = "npm run secrets"
+        dirtyEnv.launcher?.env = ["PORT": "4000", "API_TOKEN": "hunter2", "HOME": "/Users/t"]
+        registry.observe(rows: [dirtyEnv])
+        let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        let saved = registry.records.first { $0.commandLine == "npm run secrets" }
+        check("registro: el env guardado pasa por el filtro", saved?.env == ["PORT": "4000"]
+              && !text.contains("hunter2") && !text.contains("API_TOKEN"), "\(saved?.env ?? [:])")
+
+        let attributes = try? FileManager.default.attributesOfItem(atPath: file.path)
+        check("registro: archivo con permisos 0600", (attributes?[.posixPermissions] as? Int) == 0o600, "\(String(describing: attributes?[.posixPermissions]))")
+        let leftovers = (try? FileManager.default.contentsOfDirectory(atPath: dir.path))?.filter { $0 != "proyectos.json" } ?? ["?"]
+        check("registro: la escritura atómica no deja temporales", leftovers.isEmpty, "\(leftovers)")
+        check("registro: schemaVersion 1", text.contains("\"schemaVersion\" : 1"))
+        check("registro: recarga lo guardado", PortRegistry(url: file, now: { clock.date }).records == registry.records)
+
+        let before = (try? Data(contentsOf: file)) ?? Data()
+        clock.date.addTimeInterval(300)
+        registry.observe(rows: rows)
+        check("registro: no reescribe el disco en cada escaneo", ((try? Data(contentsOf: file)) ?? Data()) == before)
+
+        registry.pin(rows[0].pinRequest!)
+        let pinned = registry.records.first { $0.commandLine == "npm run dev" }
+        check("registro: Fijar marca el existente", pinned?.pinned == true && pinned?.source == .pinned && registry.records.count == 3, "\(registry.records.count)")
+
+        let spec = PortMenuBuilder.build(rows: rows, records: registry.records, env: env)
+        let live = PortMenuBuilder.text(of: spec)
+        check("menú: fijado vivo muestra FIJADO y Desfijar, no Fijar", live.contains("[FIJADO]") && live.contains("Desfijar proyecto") && !live.contains("Fijar proyecto"), live)
+        let unpinnedText = PortMenuBuilder.text(of: PortMenuBuilder.build(rows: rows, records: [], env: env))
+        check("menú: Dev sin fijar ofrece Fijar proyecto", unpinnedText.contains("> Fijar proyecto") && !unpinnedText.contains("FIJADO"), unpinnedText)
+        let down = PortMenuBuilder.build(rows: [], records: registry.records, env: env)
+        let downText = PortMenuBuilder.text(of: down)
+        check("menú: fijado caído se ve detenido con aviso y enciende el punto", downText.contains("○ app :5173 :5174 detenido [FIJADO]")
+              && downText.contains("Fijado caído: esperaba :5173, 5174") && down.alert && down.devCount == 0, downText)
+        check("menú: fijado caído no ofrece Lanzar ni acciones de proceso", !downText.contains("Lanzar") && !downText.contains("Matar") && !downText.contains("Reiniciar"))
+
+        clock.date.addTimeInterval(31 * 86_400)
+        registry.observe(rows: [])
+        check("registro: a los 30 días caen los inferidos y el fijado se queda",
+              registry.records.count == 1 && registry.records[0].pinned, "\(registry.records.map { $0.commandLine })")
+        check("registro: expiración persistida", PortRegistry(url: file, now: { clock.date }).records.count == 1)
+
+        if let remaining = registry.records.first {
+            registry.unpin(id: remaining.id)
+        }
+        check("registro: Desfijar lo devuelve a inferido", registry.records.first.map { !$0.pinned && $0.source == .inferred } ?? false)
+
+        try? Data("{no es json".utf8).write(to: file)
+        let broken = PortRegistry(url: file, now: { clock.date })
+        let aside = (try? FileManager.default.contentsOfDirectory(atPath: dir.path))?.filter { $0.hasPrefix("proyectos.json.ilegible") } ?? []
+        check("registro: un archivo ilegible se aparta y se parte de vacío", broken.records.isEmpty && aside.count == 1, "\(aside)")
+
+        let future = "{\"schemaVersion\": 99, \"projects\": []}"
+        try? Data(future.utf8).write(to: file)
+        _ = PortRegistry(url: file, now: { clock.date })
+        let kept = (try? FileManager.default.contentsOfDirectory(atPath: dir.path))?.filter { $0.hasPrefix("proyectos.json.ilegible") } ?? []
+        check("registro: una versión más nueva no se pisa", !FileManager.default.fileExists(atPath: file.path) && kept.count == 2, "\(kept)")
     }
 
     private static func fixtures(directory: String) {
