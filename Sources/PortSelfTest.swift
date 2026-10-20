@@ -77,6 +77,7 @@ enum PortSelfTest {
             (["bun", "/x/bunx", "next", "dev"], "bunx next dev"),
             (["node", "server.js"], "node server.js"),
             (["/opt/homebrew/bin/python3", "-m", "http.server", "8765"], "python3 -m http.server 8765"),
+            (["/opt/homebrew/Cellar/python@3.14/3.14.7/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python", "-m", "http.server", "8765"], "python3 -m http.server 8765"),
             (["-zsh"], "zsh"),
             (["node", "render.mjs", "a b", "it's"], "node render.mjs 'a b' 'it'\\''s'"),
             ([], "")

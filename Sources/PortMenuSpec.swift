@@ -12,6 +12,7 @@ enum PortAction: Equatable {
     case forceKill(PortRowRef)
     case brew(verb: String, formula: String, PortRowRef)
     case launch(UUID)
+    case relaunchBackground(PortRowRef)
     case restart(PortRowRef, UUID)
     case viewLog(String)
     case openLogsFolder
@@ -329,9 +330,18 @@ enum PortMenuBuilder {
                 .action(title: "Reiniciar (brew services restart)", hint: hint, .brew(verb: "restart", formula: formula, ref))
             ]
         }
-        var actions: [PortMenuEntry] = [.action(title: "Matar", hint: hint, .kill(ref))]
+        // Un Dev que no lanzó la app vive en una terminal ajena: se cierra o se copia su comando, y si
+        // hay comando y carpeta se relanza en segundo plano, adoptado. Nunca se abre Terminal.app.
+        let foreignTerminal = row.category == .dev && managedRecord == nil
+        var actions: [PortMenuEntry] = [.action(title: foreignTerminal ? "Cerrar" : "Matar", hint: hint, .kill(ref))]
         if context.stubborn.contains(row.id) {
             actions.append(.action(title: "Forzar (SIGKILL)", hint: "sigue abierto tras 5 s", .forceKill(ref)))
+        }
+        if foreignTerminal, !row.commandLine.isEmpty {
+            actions.append(.action(title: "Copiar comando", hint: nil, .copy(row.commandLine)))
+            if row.pinRequest != nil {
+                actions.append(.action(title: "Relanzar en segundo plano", hint: "pide confirmación", .relaunchBackground(ref)))
+            }
         }
         if let record = managedRecord {
             actions.append(.action(title: "Reiniciar", hint: hint, .restart(ref, record.id)))

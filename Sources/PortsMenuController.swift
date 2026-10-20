@@ -360,6 +360,8 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
             confirm(ref, verb: verb == "restart" ? "Reiniciar" : "Detener") { [weak self] in self?.brew(verb: verb, formula: formula) }
         case .launch(let id):
             launch(recordId: id)
+        case .relaunchBackground(let ref):
+            relaunchInBackground(ref)
         case .restart(let ref, let id):
             confirm(ref, verb: "Reiniciar") { [weak self] in self?.restart(ref, recordId: id) }
         case .viewLog(let path):
@@ -410,6 +412,29 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
         } catch {
             Notifier.shared.notify(title: "No se pudo lanzar \(record.name)", body: "\(error)")
         }
+    }
+
+    /// Proceso de una terminal ajena: tras confirmar, se cierra y se lanza en segundo plano con log.
+    /// Lo relanzado queda adoptado (`managed`). No se abre Terminal.app.
+    private func relaunchInBackground(_ ref: PortRowRef) {
+        guard let row = rows.first(where: { $0.id == ref.id }), let request = row.pinRequest else {
+            tell("Ya no está", "Nada escucha ya en :\(ref.port).")
+            return
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "¿Relanzar \(request.name) en segundo plano?"
+        alert.informativeText = "Cierra el proceso de :\(ref.port) que corre en su terminal y lo lanza de nuevo sin terminal, con "
+            + "`\(request.commandLine)` en \(PortFormat.shortPath(request.cwd, home: env.home)). Su salida irá a un log. "
+            + "La terminal original se queda sin ese proceso."
+        alert.addButton(withTitle: "Relanzar")
+        alert.addButton(withTitle: "Cancelar")
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            return
+        }
+        let record = row.record(in: registry.records) ?? registry.register(request, source: .inferred)
+        restart(ref, recordId: record.id)
     }
 
     private func restart(_ ref: PortRowRef, recordId: UUID) {

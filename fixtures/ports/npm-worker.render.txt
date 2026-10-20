@@ -12,7 +12,9 @@ Proyectos
         > Copiar URL
         > Mostrar en Finder
       ---
-        > Matar
+        > Cerrar
+        > Copiar comando
+        > Relanzar en segundo plano  pide confirmación
       ---
         > Fijar proyecto
 ---

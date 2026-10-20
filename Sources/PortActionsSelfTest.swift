@@ -205,7 +205,7 @@ extension PortSelfTest {
         let env = PortEnvironment(fixture: kinds)
         let rows = PortModel.rows(snapshot: kinds.snapshot, containers: [], env: env)
         let plain = PortMenuBuilder.text(of: PortMenuBuilder.build(rows: rows, env: env, context: PortActionContext(myUID: 501)))
-        check("menú: Dev local ofrece Matar sin confirmación", plain.contains("> Matar\n"), plain)
+        check("menú: Dev local de terminal ajena ofrece Cerrar sin confirmación", plain.contains("> Cerrar\n") && plain.contains("> Cerrar  pide confirmación"), plain)
         check("menú: servicio de brew se detiene con brew, sin Matar", plain.contains("> Detener (brew services stop)  pide confirmación"), plain)
         check("menú: Forzar solo aparece en filas con SIGTERM sin efecto", !plain.contains("Forzar"))
         let stubborn = PortMenuBuilder.text(of: PortMenuBuilder.build(
@@ -228,6 +228,11 @@ extension PortSelfTest {
             shellMode: .login, env: ["PORT": "3000"], expectedPorts: [3000], openURL: nil, source: .pinned, pinned: true,
             lastSeen: Date(timeIntervalSince1970: 1_800_000_000), lastLaunch: nil, managed: nil
         )
+    }
+
+    private static func plain(_ text: String, section: String) -> String {
+        guard let start = text.range(of: section) else { return "" }
+        return String(text[start.lowerBound...])
     }
 
     static func launching(_ base: URL) {
@@ -265,11 +270,20 @@ extension PortSelfTest {
         var managed = record(cwd: row.cwd ?? "", command: row.commandLine, name: "kit")
         let foreign = PortMenuBuilder.text(of: PortMenuBuilder.build(rows: rows, records: [managed], env: env2, context: PortActionContext(myUID: 501)))
         check("menú: una fila que no lanzó la app conserva HUÉRFANO y no ofrece Reiniciar", foreign.contains("[HUÉRFANO]") && !foreign.contains("> Reiniciar  "), foreign)
+        check("menú: terminal ajena ofrece Cerrar, Copiar comando y Relanzar en segundo plano con confirmación",
+              foreign.contains("> Cerrar  pide confirmación") && foreign.contains("> Copiar comando")
+                && foreign.contains("> Relanzar en segundo plano  pide confirmación"), foreign)
+        check("menú: nada abre Terminal.app", !foreign.contains("Terminal"), foreign)
         managed.managed = launcher.identity
         let adopted = PortMenuBuilder.text(of: PortMenuBuilder.build(rows: rows, records: [managed], env: env2, context: PortActionContext(myUID: 501)))
         check("menú: una fila lanzada por la app ofrece Reiniciar y Ver log, sin HUÉRFANO",
               adopted.contains("> Reiniciar  pide confirmación") && adopted.contains("> Ver log") && !adopted.contains("[HUÉRFANO]")
                 && adopted.contains("lanzado por CuotaIA"), adopted)
+        let adoptedRow = adopted.components(separatedBy: "● 8765").first ?? ""
+        check("menú: lo adoptado ofrece Matar y no Cerrar ni Relanzar en segundo plano",
+              adoptedRow.contains("> Matar  pide confirmación") && !adoptedRow.contains("> Cerrar") && !adoptedRow.contains("Relanzar en segundo plano"), adoptedRow)
+        check("menú: servicios y apps no ofrecen Relanzar en segundo plano ni Copiar comando",
+              plain(adopted, section: "Servicios").isEmpty == false && !plain(adopted, section: "Servicios").contains("Relanzar"), adopted)
         managed.managed = ProcIdentity(pid: launcher.identity.pid, startMicros: launcher.identity.startMicros + 1)
         check("menú: pid reusado no cuenta como lanzado por la app", !row.isManaged(by: managed))
 

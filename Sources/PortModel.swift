@@ -134,6 +134,9 @@ enum PortCommandNormalizer {
            let runner = runners[stripExtension(baseName(script)).lowercased()] {
             first = runner
             rest.removeFirst()
+        } else if first.hasSuffix("/Resources/Python.app/Contents/MacOS/Python") {
+            // `python3` reaparece como el binario de Python.app tras un re-exec; así se escribe y se relanza.
+            first = "python3"
         } else if first.hasPrefix("/"), !first.contains(".app/") {
             first = firstName
         } else if first.hasPrefix("-") {

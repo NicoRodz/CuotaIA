@@ -284,10 +284,10 @@ enum PortsCLI {
         }
     }
 
-    /// `--ports-restart <puerto> --file <registro> [--logs <dir>] [--yes]`: Reiniciar del menú, sin UI ni Docker.
+    /// `--ports-restart <puerto> --file <registro> [--logs <dir>] [--yes] [--adopt]`: Reiniciar del menú, sin UI ni Docker.
     private static func restart(_ args: [String]) -> Int32 {
         guard let text = args.first, let port = UInt16(text), let file = value("--file", in: args) else {
-            fputs("uso: --ports-restart <puerto> --file <registro.json> [--logs <dir>] [--yes]\n", stderr)
+            fputs("uso: --ports-restart <puerto> --file <registro.json> [--logs <dir>] [--yes] [--adopt]\n", stderr)
             return 2
         }
         let env = PortEnvironment.live()
@@ -300,7 +300,12 @@ enum PortsCLI {
             print("nada escucha en :\(port)")
             return 1
         }
-        guard let record = row.record(in: registry.records) else {
+        let adopt = args.contains("--adopt")
+        var found = row.record(in: registry.records)
+        if found == nil, adopt, let request = row.pinRequest {
+            found = registry.register(request, source: .inferred)
+        }
+        guard let record = found else {
             print("la fila de :\(port) no está en el registro \(file)")
             return 3
         }
@@ -309,8 +314,8 @@ enum PortsCLI {
             print("pide confirmación: " + reasons.joined(separator: "; ") + ". Repite con --yes")
             return 3
         }
-        guard row.isManaged(by: record) else {
-            print("lo lanzó una terminal ajena, no la app")
+        guard row.isManaged(by: record) || adopt else {
+            print("lo lanzó una terminal ajena, no la app: Relanzar en segundo plano es --adopt (confirma)")
             return 3
         }
         let logs = value("--logs", in: args) ?? PortLogs.directory(home: env.home)
