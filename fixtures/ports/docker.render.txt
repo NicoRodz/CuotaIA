@@ -21,3 +21,4 @@ Servicios · Docker
         > Mostrar en Finder
 ---
   > Refrescar
+  > Carpeta de logs

@@ -357,7 +357,85 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
         case .forceKill(let ref):
             confirm(ref, verb: "Forzar") { [weak self] in self?.forceKill(ref) }
         case .brew(let verb, let formula, let ref):
-            confirm(ref, verb: "Detener") { [weak self] in self?.brew(verb: verb, formula: formula) }
+            confirm(ref, verb: verb == "restart" ? "Reiniciar" : "Detener") { [weak self] in self?.brew(verb: verb, formula: formula) }
+        case .launch(let id):
+            launch(recordId: id)
+        case .restart(let ref, let id):
+            confirm(ref, verb: "Reiniciar") { [weak self] in self?.restart(ref, recordId: id) }
+        case .viewLog(let path):
+            if FileManager.default.fileExists(atPath: path) {
+                NSWorkspace.shared.open(URL(fileURLWithPath: path))
+            } else {
+                tell("Sin log todavía", "\(path) no existe: la app aún no lanzó este proyecto.")
+            }
+        case .openLogsFolder:
+            let directory = PortLogs.directory(home: env.home)
+            try? FileManager.default.createDirectory(
+                atPath: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+            )
+            NSWorkspace.shared.open(URL(fileURLWithPath: directory))
+        }
+    }
+
+    // MARK: Lanzar y reiniciar
+
+    /// Lanza desde el registro y, si no abre su puerto en 20 s, avisa con «Ver log».
+    private func launch(recordId: UUID) {
+        guard let record = registry.record(id: recordId) else {
+            return
+        }
+        let logs = PortLogs.directory(home: env.home)
+        actionQueue.async { [weak self] in
+            self?.start(record, logsDirectory: logs)
+            DispatchQueue.main.async { self?.refresh() }
+        }
+    }
+
+    /// Spawn, adopción y espera del puerto; el aviso de fallo lleva la acción «Ver log».
+    private func start(_ record: ProjectRecord, logsDirectory: String) {
+        do {
+            let launched = try PortLauncher.spawn(record: record, logsDirectory: logsDirectory)
+            registry.markLaunched(id: record.id, identity: launched.identity)
+            let outcome = PortLauncher.awaitStart(launched, expectedPorts: record.expectedPorts)
+            switch outcome {
+            case .listening, .alive:
+                break
+            case .exited, .timeout:
+                Notifier.shared.notify(
+                    title: "\(record.name) no arrancó",
+                    body: PortLauncher.describe(outcome, record: record),
+                    logPath: launched.log
+                )
+            }
+        } catch {
+            Notifier.shared.notify(title: "No se pudo lanzar \(record.name)", body: "\(error)")
+        }
+    }
+
+    private func restart(_ ref: PortRowRef, recordId: UUID) {
+        guard let row = rows.first(where: { $0.id == ref.id }), let record = registry.record(id: recordId) else {
+            tell("Ya no está", "Nada escucha ya en :\(ref.port).")
+            return
+        }
+        let logs = PortLogs.directory(home: env.home)
+        actionQueue.async { [weak self] in
+            switch PortLauncher.restart(row: row, record: record, logsDirectory: logs) {
+            case .restarted(let launched):
+                self?.registry.markLaunched(id: record.id, identity: launched.identity)
+                let outcome = PortLauncher.awaitStart(launched, expectedPorts: record.expectedPorts)
+                if outcome == .exited || outcome == .timeout {
+                    Notifier.shared.notify(
+                        title: "\(record.name) no arrancó", body: PortLauncher.describe(outcome, record: record),
+                        logPath: launched.log
+                    )
+                }
+            case .stillOpen(let plan):
+                DispatchQueue.main.async { self?.stubborn[ref.id] = plan }
+                self?.tell("No cerró a los 5 s", "El puerto :\(ref.port) sigue abierto: usa Forzar (SIGKILL) y vuelve a reiniciar.")
+            case .refused(let reason), .failed(let reason):
+                self?.tell("No se pudo reiniciar :\(ref.port)", reason)
+            }
+            DispatchQueue.main.async { self?.refresh() }
         }
     }
 

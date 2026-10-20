@@ -151,7 +151,12 @@ final class PortRegistry {
                 continue
             }
             let env = PortEnvFilter.filter(row.launcher?.env ?? row.process?.env ?? [:])
-            if let index = projects.firstIndex(where: { $0.cwd == cwd && $0.commandLine == row.commandLine }) {
+            // Lo que lanzó la app se reconoce por su identidad: el argv que ve el escaneo puede diferir
+            // del comando registrado (python3 reaparece como Python.app/…/Python).
+            let launcherIdentity = row.launcher?.identity
+            let index = projects.firstIndex(where: { $0.managed != nil && $0.managed == launcherIdentity })
+                ?? projects.firstIndex(where: { $0.cwd == cwd && $0.commandLine == row.commandLine })
+            if let index = index {
                 projects[index].lastSeen = current
                 let ports = Array(Set(projects[index].expectedPorts + row.ports)).sorted()
                 if ports != projects[index].expectedPorts {
@@ -212,6 +217,54 @@ final class PortRegistry {
         writeLocked()
     }
 
+    /// Busca por cwd + comando o crea el registro (sin fijar): lo que hace falta para lanzar algo nuevo.
+    @discardableResult
+    func register(_ request: PinRequest, source: RecordSource) -> ProjectRecord {
+        lock.lock()
+        defer { lock.unlock() }
+        if let existing = projects.first(where: { $0.cwd == request.cwd && $0.commandLine == request.commandLine }) {
+            return existing
+        }
+        let record = ProjectRecord(
+            id: UUID(), name: request.name, cwd: request.cwd, commandLine: request.commandLine,
+            shellMode: .login, env: PortEnvFilter.filter(request.env), expectedPorts: request.ports.sorted(),
+            openURL: nil, source: source, pinned: false, lastSeen: now(), lastLaunch: nil, managed: nil
+        )
+        projects.append(record)
+        writeLocked()
+        return record
+    }
+
+    func record(id: UUID) -> ProjectRecord? {
+        lock.lock()
+        defer { lock.unlock() }
+        return projects.first { $0.id == id }
+    }
+
+    /// Anota que la app lanzó el proceso: desde ahí la fila se reconoce como lanzada por la app.
+    func markLaunched(id: UUID, identity: ProcIdentity) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let index = projects.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        projects[index].managed = identity
+        projects[index].lastLaunch = now()
+        projects[index].lastSeen = now()
+        writeLocked()
+    }
+
+    /// Suelta la adopción; un cierre manual la usa para cancelar el auto-relanzado.
+    func clearManaged(id: UUID) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let index = projects.firstIndex(where: { $0.id == id }), projects[index].managed != nil else {
+            return
+        }
+        projects[index].managed = nil
+        writeLocked()
+    }
+
     /// Desfija; el registro queda como inferido y vuelve a expirar a los 30 días.
     func unpin(id: UUID) {
         lock.lock()
@@ -240,8 +293,19 @@ extension PortRow {
         )
     }
 
+    /// La app lanzó el proceso que esta fila tiene por launcher.
+    func isManaged(by record: ProjectRecord?) -> Bool {
+        guard let managed = record?.managed, let launcher = launcher else {
+            return false
+        }
+        return launcher.identity == managed
+    }
+
     /// El registro que corresponde a esta fila, por cwd + comando.
     func record(in records: [ProjectRecord]) -> ProjectRecord? {
-        records.first { $0.cwd == cwd && $0.commandLine == commandLine }
+        if let identity = launcher?.identity, let managed = records.first(where: { $0.managed == identity }) {
+            return managed
+        }
+        return records.first { $0.cwd == cwd && $0.commandLine == commandLine }
     }
 }

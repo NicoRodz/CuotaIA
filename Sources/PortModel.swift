@@ -175,7 +175,9 @@ enum PortModel {
         "terminal", "iterm2", "ghostty", "wezterm-gui", "alacritty", "kitty", "warp", "hyper",
         "cursor", "windsurf", "zed", "code",
         // Agentes de código: lo que lanzan sus herramientas es suyo, no un proyecto que se pueda matar a lo grande.
-        "claude", "codex", "gemini", "opencode", "aider"
+        "claude", "codex", "gemini", "opencode", "aider",
+        // La propia app: lo que lanza queda en sesión propia y su launcher es el proceso lanzado.
+        "cuotaia"
     ]
     private static let runtimes: Set<String> = [
         "node", "nodejs", "bun", "deno", "ruby", "go", "php", "java", "cargo", "uvicorn",

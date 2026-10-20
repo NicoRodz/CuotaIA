@@ -17,3 +17,4 @@ Proyectos
         > Fijar proyecto
 ---
   > Refrescar
+  > Carpeta de logs

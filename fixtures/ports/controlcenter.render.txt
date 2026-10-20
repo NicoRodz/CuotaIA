@@ -26,3 +26,4 @@
               > Matar  pide confirmación
 ---
   > Refrescar
+  > Carpeta de logs

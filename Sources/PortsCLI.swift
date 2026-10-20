@@ -30,6 +30,10 @@ enum PortsCLI {
             return docker(Array(args.dropFirst()))
         case "--ports-kill":
             return kill(Array(args.dropFirst()))
+        case "--ports-launch":
+            return launch(Array(args.dropFirst()))
+        case "--ports-restart":
+            return restart(Array(args.dropFirst()))
         case "--ports-selftest":
             return PortSelfTest.run(directory: args.count > 1 ? args[1] : fixturesDirectory())
         default:
@@ -239,6 +243,91 @@ enum PortsCLI {
         let closed = PortKill.waitForClose(plan: plan, table: table, timeout: 2)
         print(closed ? ":\(port) cerrado tras SIGKILL" : ":\(port) sigue abierto tras SIGKILL")
         return closed ? 0 : 5
+    }
+
+    private static func value(_ flag: String, in args: [String]) -> String? {
+        args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+    }
+
+    /// `--ports-launch --file <registro> --cwd <carpeta> --cmd <comando> [--port N] [--logs <dir>] [--hold S]`.
+    /// Lanza como lo hace Lanzar del menú y espera el puerto; `--hold` mantiene vivo al lanzador.
+    private static func launch(_ args: [String]) -> Int32 {
+        guard let file = value("--file", in: args), let cwd = value("--cwd", in: args), let command = value("--cmd", in: args) else {
+            fputs("uso: --ports-launch --file <registro.json> --cwd <carpeta> --cmd <comando> [--port N] [--name X] [--logs <dir>] [--hold S]\n", stderr)
+            return 2
+        }
+        let ports = args.enumerated().compactMap { $0.element == "--port" && $0.offset + 1 < args.count ? UInt16(args[$0.offset + 1]) : nil }
+        let registry = PortRegistry(url: URL(fileURLWithPath: file))
+        var record = registry.register(
+            PinRequest(name: value("--name", in: args) ?? (cwd as NSString).lastPathComponent, cwd: cwd, commandLine: command, ports: ports, env: [:]),
+            source: .wrapper
+        )
+        if let mode = value("--shell-mode", in: args), mode == "interactive" {
+            record.shellMode = .interactive
+        }
+        let logs = value("--logs", in: args) ?? PortLogs.directory(home: PortEnvironment.live().home)
+        do {
+            let launched = try PortLauncher.spawn(record: record, logsDirectory: logs)
+            registry.markLaunched(id: record.id, identity: launched.identity)
+            print("lanzado pid=\(launched.identity.pid) pgid=\(launched.identity.pid) inicio=\(launched.identity.startMicros) log=\(launched.log)")
+            let outcome = PortLauncher.awaitStart(launched, expectedPorts: record.expectedPorts)
+            print(PortLauncher.describe(outcome, record: record))
+            if let hold = value("--hold", in: args).flatMap(Double.init) {
+                print("manteniendo al lanzador vivo \(hold) s (pid \(getpid()))")
+                fflush(stdout)
+                Thread.sleep(forTimeInterval: hold)
+            }
+            return outcome == .exited || outcome == .timeout ? 1 : 0
+        } catch {
+            print("no se pudo lanzar: \(error)")
+            return 1
+        }
+    }
+
+    /// `--ports-restart <puerto> --file <registro> [--logs <dir>] [--yes]`: Reiniciar del menú, sin UI ni Docker.
+    private static func restart(_ args: [String]) -> Int32 {
+        guard let text = args.first, let port = UInt16(text), let file = value("--file", in: args) else {
+            fputs("uso: --ports-restart <puerto> --file <registro.json> [--logs <dir>] [--yes]\n", stderr)
+            return 2
+        }
+        let env = PortEnvironment.live()
+        guard let snapshot = try? LivePortSource().snapshot() else {
+            return 1
+        }
+        let rows = PortModel.rows(snapshot: snapshot, containers: [], env: env)
+        let registry = PortRegistry(url: URL(fileURLWithPath: file))
+        guard let row = rows.first(where: { $0.ports.contains(port) }) else {
+            print("nada escucha en :\(port)")
+            return 1
+        }
+        guard let record = row.record(in: registry.records) else {
+            print("la fila de :\(port) no está en el registro \(file)")
+            return 3
+        }
+        let reasons = PortKillPolicy.confirmation(for: row, myUID: getuid(), keepAlivePaths: LaunchdKeepAlive.load(home: env.home))
+        if !reasons.isEmpty && !args.contains("--yes") {
+            print("pide confirmación: " + reasons.joined(separator: "; ") + ". Repite con --yes")
+            return 3
+        }
+        guard row.isManaged(by: record) else {
+            print("lo lanzó una terminal ajena, no la app")
+            return 3
+        }
+        let logs = value("--logs", in: args) ?? PortLogs.directory(home: env.home)
+        switch PortLauncher.restart(row: row, record: record, logsDirectory: logs) {
+        case .restarted(let launched):
+            registry.markLaunched(id: record.id, identity: launched.identity)
+            print("reiniciado pid=\(launched.identity.pid) log=\(launched.log)")
+            let outcome = PortLauncher.awaitStart(launched, expectedPorts: record.expectedPorts)
+            print(PortLauncher.describe(outcome, record: record))
+            return outcome == .exited || outcome == .timeout ? 1 : 0
+        case .stillOpen:
+            print(":\(port) sigue abierto tras SIGTERM: Forzar (SIGKILL) disponible")
+            return 5
+        case .refused(let reason), .failed(let reason):
+            print("no se reinició: \(reason)")
+            return 4
+        }
     }
 
     /// Dibuja el menú como texto desde un fixture JSON, o desde la máquina real con `--live`.

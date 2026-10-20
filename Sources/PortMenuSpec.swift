@@ -11,6 +11,10 @@ enum PortAction: Equatable {
     case kill(PortRowRef)
     case forceKill(PortRowRef)
     case brew(verb: String, formula: String, PortRowRef)
+    case launch(UUID)
+    case restart(PortRowRef, UUID)
+    case viewLog(String)
+    case openLogsFolder
 }
 
 /// A qué fila apunta una acción y por qué pide confirmación; la fila se busca por id al ejecutar.
@@ -163,6 +167,7 @@ enum PortMenuBuilder {
         }
         entries.append(.separator)
         entries.append(.action(title: "Refrescar", hint: nil, .refresh))
+        entries.append(.action(title: "Carpeta de logs", hint: nil, .openLogsFolder))
 
         return PortMenuSpec(
             entries: entries,
@@ -227,6 +232,9 @@ enum PortMenuBuilder {
     ) -> PortMenuEntry {
         let record = row.record(in: records)
         var label = label(for: row, probe: probe)
+        if row.isManaged(by: record) {
+            label.badges.removeAll { $0 == "HUÉRFANO" }
+        }
         if record?.pinned == true {
             label.badges.append("FIJADO")
         }
@@ -256,7 +264,10 @@ enum PortMenuBuilder {
         items.append(
             .info("bind: \(row.exposure == .lan ? "LAN" : "local") (\(row.addresses.joined(separator: ", ")))", mono: false)
         )
-        if row.isOrphan {
+        let managed = row.isManaged(by: record)
+        if managed {
+            items.append(.info("lanzado por CuotaIA (sesión propia, con log)", mono: false))
+        } else if row.isOrphan {
             items.append(.info("huérfano: su terminal ya no existe (ppid 1, sin tty)", mono: false))
         }
         if !row.commandLine.isEmpty {
@@ -284,7 +295,7 @@ enum PortMenuBuilder {
             items.append(.separator)
             items.append(contentsOf: actions)
         }
-        let control = controlActions(for: row, context: context)
+        let control = controlActions(for: row, record: managed ? record : nil, env: env, context: context)
         if !control.isEmpty {
             items.append(.separator)
             items.append(contentsOf: control)
@@ -300,7 +311,12 @@ enum PortMenuBuilder {
     }
 
     /// Matar, Forzar y detener con brew; Docker no ofrece señales.
-    static func controlActions(for row: PortRow, context: PortActionContext) -> [PortMenuEntry] {
+    static func controlActions(
+        for row: PortRow,
+        record managedRecord: ProjectRecord?,
+        env: PortEnvironment,
+        context: PortActionContext
+    ) -> [PortMenuEntry] {
         guard row.container == nil else {
             return []
         }
@@ -308,11 +324,18 @@ enum PortMenuBuilder {
         let ref = PortRowRef(id: row.id, name: row.processName, port: row.primaryPort, confirm: confirm)
         let hint = confirm.isEmpty ? nil : "pide confirmación"
         if let formula = row.brewFormula {
-            return [.action(title: "Detener (brew services stop)", hint: hint, .brew(verb: "stop", formula: formula, ref))]
+            return [
+                .action(title: "Detener (brew services stop)", hint: hint, .brew(verb: "stop", formula: formula, ref)),
+                .action(title: "Reiniciar (brew services restart)", hint: hint, .brew(verb: "restart", formula: formula, ref))
+            ]
         }
         var actions: [PortMenuEntry] = [.action(title: "Matar", hint: hint, .kill(ref))]
         if context.stubborn.contains(row.id) {
             actions.append(.action(title: "Forzar (SIGKILL)", hint: "sigue abierto tras 5 s", .forceKill(ref)))
+        }
+        if let record = managedRecord {
+            actions.append(.action(title: "Reiniciar", hint: hint, .restart(ref, record.id)))
+            actions.append(.action(title: "Ver log", hint: nil, .viewLog(PortLogs.path(for: record, directory: PortLogs.directory(home: env.home)))))
         }
         return actions
     }
@@ -320,7 +343,7 @@ enum PortMenuBuilder {
     /// Fijados que no tienen ninguna fila Dev viva con el mismo cwd + comando.
     static func fallenPinned(rows: [PortRow], records: [ProjectRecord]) -> [ProjectRecord] {
         records.filter { record in
-            record.pinned && !rows.contains { $0.cwd == record.cwd && $0.commandLine == record.commandLine }
+            record.pinned && !rows.contains { $0.record(in: [record]) != nil }
         }
     }
 
@@ -335,20 +358,31 @@ enum PortMenuBuilder {
             badges: ["FIJADO"]
         )
         let expected = record.expectedPorts.map(String.init).joined(separator: ", ")
+        let folderExists = env.exists(record.cwd)
         var items: [PortMenuEntry] = [
             .title(label),
             .separator,
-            .info("Fijado caído: esperaba :\(expected), último visto hace \(PortFormat.uptime(env.now - record.lastSeen.timeIntervalSince1970))", mono: false),
+            .info("Fijado caído: esperaba :\(expected), último visto hace \(PortFormat.uptime(env.now - record.lastSeen.timeIntervalSince1970))", mono: false)
+        ]
+        if !folderExists {
+            items.append(.info("La carpeta ya no existe", mono: false))
+        }
+        items += [
             .info("cmd: " + PortFormat.truncate(record.commandLine, to: 110), mono: true),
             .info("cwd: " + PortFormat.shortPath(record.cwd, home: env.home), mono: true),
-            .separator,
+            .separator
+        ]
+        if folderExists {
+            items.append(.action(title: "Lanzar", hint: record.shellMode == .interactive ? "zsh -il" : "zsh -l", .launch(record.id)))
+        }
+        if record.lastLaunch != nil {
+            items.append(.action(title: "Ver log", hint: nil, .viewLog(PortLogs.path(for: record, directory: PortLogs.directory(home: env.home)))))
+        }
+        items += [
             .action(title: "Mostrar en Finder", hint: nil, .revealInFinder(record.cwd)),
             .separator,
             .action(title: "Desfijar proyecto", hint: nil, .unpin(record.id))
         ]
-        if !env.exists(record.cwd) {
-            items.insert(.info("La carpeta ya no existe", mono: false), at: 5)
-        }
         return .row(label, children: items)
     }
 

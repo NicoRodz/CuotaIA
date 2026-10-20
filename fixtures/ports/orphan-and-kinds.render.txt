@@ -45,6 +45,7 @@ Servicios
         > Mostrar en Finder
       ---
         > Detener (brew services stop)  pide confirmación
+        > Reiniciar (brew services restart)  pide confirmación
 ---
   Apps  1 puerto ▸
         ● 49281 Code Helper (Plugin) ▸
@@ -62,3 +63,4 @@ Servicios
               > Matar  pide confirmación
 ---
   > Refrescar
+  > Carpeta de logs

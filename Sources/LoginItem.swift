@@ -22,15 +22,20 @@ final class LoginItem {
         }
     }
 
-    /// Escribe el plist con el ejecutable de la app actual.
-    private func writePlist() {
-        let executable = Bundle.main.executableURL?.path ?? "CuotaIA"
-        let plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+    /// `AbandonProcessGroup`: al reiniciar el agente launchd no mata lo que la app lanzó.
+    static func plistText(label: String, executable: String) -> String {
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
             "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" " +
             "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">" +
             "<plist version=\"1.0\"><dict><key>Label</key><string>\(label)</string>" +
             "<key>ProgramArguments</key><array><string>\(executable)</string></array>" +
-            "<key>RunAtLoad</key><true/></dict></plist>"
+            "<key>RunAtLoad</key><true/><key>AbandonProcessGroup</key><true/></dict></plist>"
+    }
+
+    /// Escribe el plist con el ejecutable de la app actual.
+    private func writePlist() {
+        let executable = Bundle.main.executableURL?.path ?? "CuotaIA"
+        let plist = LoginItem.plistText(label: label, executable: executable)
         try? FileManager.default.createDirectory(
             at: path.deletingLastPathComponent(),
             withIntermediateDirectories: true,

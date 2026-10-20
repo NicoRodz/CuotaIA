@@ -104,6 +104,7 @@ extension PortSelfTest {
         killPolicy(base)
         killMenu(base)
         brewCommands()
+        launching(base)
     }
 
     private static func npmWorker(_ base: URL) -> (PortFixture, PortRow)? {
@@ -217,5 +218,86 @@ extension PortSelfTest {
         check("brew: stop con la fórmula", PortBrew.arguments("stop", formula: "postgresql@16") == ["services", "stop", "postgresql@16"])
         check("brew: ruta absoluta", PortBrew.executable(exists: { $0 == "/usr/local/bin/brew" }) == "/usr/local/bin/brew"
               && PortBrew.executable(exists: { _ in false }) == nil)
+    }
+}
+
+extension PortSelfTest {
+    private static func record(cwd: String = "/Users/t/dev/app", command: String = "npm run dev", name: String = "Mi App!") -> ProjectRecord {
+        ProjectRecord(
+            id: UUID(uuidString: "ABCDEF12-0000-0000-0000-000000000001")!, name: name, cwd: cwd, commandLine: command,
+            shellMode: .login, env: ["PORT": "3000"], expectedPorts: [3000], openURL: nil, source: .pinned, pinned: true,
+            lastSeen: Date(timeIntervalSince1970: 1_800_000_000), lastLaunch: nil, managed: nil
+        )
+    }
+
+    static func launching(_ base: URL) {
+        var item = record()
+        check("lanzar: zsh -l -c con cd y exec", PortLauncher.shellArguments(for: item)
+              == ["zsh", "-l", "-c", "cd /Users/t/dev/app && exec npm run dev"], "\(PortLauncher.shellArguments(for: item))")
+        item.shellMode = .interactive
+        item.cwd = "/Users/t/my app"
+        check("lanzar: -il si el registro lo pide y la carpeta se entrecomilla", PortLauncher.shellArguments(for: item)
+              == ["zsh", "-il", "-c", "cd '/Users/t/my app' && exec npm run dev"], "\(PortLauncher.shellArguments(for: item))")
+        let env = PortLauncher.environment(for: record(), base: ["PATH": "/usr/bin", "PORT": "1"])
+        check("lanzar: env del agente más el del registro, el registro gana", env == ["PATH=/usr/bin", "PORT=3000"], "\(env)")
+
+        let slug = PortLogs.slug(record())
+        check("logs: slug seguro y estable", slug == "mi-app-abcdef", slug)
+        check("logs: ruta en Application Support/CuotaIA/logs", PortLogs.path(for: record(), directory: PortLogs.directory(home: "/Users/t"))
+              == "/Users/t/Library/Application Support/CuotaIA/logs/mi-app-abcdef.log")
+        let dir = NSTemporaryDirectory() + "ports-logs-\(getpid())"
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let log = dir + "/x.log"
+        FileManager.default.createFile(atPath: log, contents: Data(count: 1_000))
+        check("logs: no rota por debajo del límite", !PortLogs.rotateIfNeeded(log, limit: 1_000))
+        FileManager.default.createFile(atPath: log, contents: Data(count: 1_001))
+        check("logs: rota al pasar el límite y conserva .log.1", PortLogs.rotateIfNeeded(log, limit: 1_000)
+              && !FileManager.default.fileExists(atPath: log) && FileManager.default.fileExists(atPath: log + ".1"))
+        check("logs: el límite real es de 5 MB", PortLogs.limit == 5 * 1024 * 1024)
+        let plist = LoginItem.plistText(label: "com.nicorodz.cuotaia", executable: "/x/CuotaIA")
+        check("LaunchAgent: AbandonProcessGroup en true", plist.contains("<key>AbandonProcessGroup</key><true/>"), plist)
+
+        guard let kinds = try? PortFixture.load(base.appendingPathComponent("orphan-and-kinds.json")) else { return }
+        let env2 = PortEnvironment(fixture: kinds)
+        let rows = PortModel.rows(snapshot: kinds.snapshot, containers: [], env: env2)
+        guard let row = rows.first(where: { $0.ports == [3000] }), let launcher = row.launcher else { return }
+        var managed = record(cwd: row.cwd ?? "", command: row.commandLine, name: "kit")
+        let foreign = PortMenuBuilder.text(of: PortMenuBuilder.build(rows: rows, records: [managed], env: env2, context: PortActionContext(myUID: 501)))
+        check("menú: una fila que no lanzó la app conserva HUÉRFANO y no ofrece Reiniciar", foreign.contains("[HUÉRFANO]") && !foreign.contains("> Reiniciar  "), foreign)
+        managed.managed = launcher.identity
+        let adopted = PortMenuBuilder.text(of: PortMenuBuilder.build(rows: rows, records: [managed], env: env2, context: PortActionContext(myUID: 501)))
+        check("menú: una fila lanzada por la app ofrece Reiniciar y Ver log, sin HUÉRFANO",
+              adopted.contains("> Reiniciar  pide confirmación") && adopted.contains("> Ver log") && !adopted.contains("[HUÉRFANO]")
+                && adopted.contains("lanzado por CuotaIA"), adopted)
+        managed.managed = ProcIdentity(pid: launcher.identity.pid, startMicros: launcher.identity.startMicros + 1)
+        check("menú: pid reusado no cuenta como lanzado por la app", !row.isManaged(by: managed))
+
+        guard let py = rows.first(where: { $0.ports == [8765] }), let pyLauncher = py.launcher else { return }
+        var viaApp = record(cwd: py.cwd ?? "", command: "python3 -m http.server 8765", name: "site")
+        viaApp.managed = pyLauncher.identity
+        check("registro: lo lanzado por la app se reconoce por identidad aunque el argv difiera", py.record(in: [viaApp])?.id == viaApp.id
+              && PortMenuBuilder.fallenPinned(rows: [py], records: [viaApp]).isEmpty, "\(py.commandLine)")
+        let tmpFile = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ports-managed-\(getpid())/proyectos.json")
+        defer { try? FileManager.default.removeItem(at: tmpFile.deletingLastPathComponent()) }
+        let managedRegistry = PortRegistry(url: tmpFile)
+        let created = managedRegistry.register(
+            PinRequest(name: "site", cwd: py.cwd ?? "", commandLine: "python3 -m http.server 8765", ports: [8765], env: [:]), source: .wrapper
+        )
+        managedRegistry.markLaunched(id: created.id, identity: pyLauncher.identity)
+        managedRegistry.observe(rows: [py])
+        check("registro: observar una fila lanzada por la app no crea un duplicado inferido",
+              managedRegistry.records.count == 1 && managedRegistry.records[0].lastLaunch != nil, "\(managedRegistry.records.map { $0.commandLine })")
+
+        var fallen = record()
+        let missing = PortMenuBuilder.text(of: PortMenuBuilder.build(rows: [], records: [fallen], env: env2))
+        check("menú: fijado caído con la carpeta ausente no ofrece Lanzar", !missing.contains("> Lanzar") && missing.contains("La carpeta ya no existe"), missing)
+        let present = PortEnvironment(home: env2.home, now: env2.now, exists: { $0 == "/Users/t/dev/app" })
+        let down = PortMenuBuilder.text(of: PortMenuBuilder.build(rows: [], records: [fallen], env: present))
+        check("menú: fijado caído con la carpeta presente ofrece Lanzar y no Ver log sin lanzamientos previos",
+              down.contains("> Lanzar  zsh -l") && !down.contains("Ver log") && !down.contains("> Matar"), down)
+        fallen.lastLaunch = Date(timeIntervalSince1970: 1_800_000_000)
+        let launched = PortMenuBuilder.text(of: PortMenuBuilder.build(rows: [], records: [fallen], env: present))
+        check("menú: tras un lanzamiento aparece Ver log y Carpeta de logs", launched.contains("> Ver log") && launched.contains("> Carpeta de logs"), launched)
     }
 }
