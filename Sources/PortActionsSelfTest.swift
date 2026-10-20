@@ -105,6 +105,7 @@ extension PortSelfTest {
         killMenu(base)
         brewCommands()
         launching(base)
+        editing(base)
     }
 
     private static func npmWorker(_ base: URL) -> (PortFixture, PortRow)? {
@@ -313,5 +314,56 @@ extension PortSelfTest {
         fallen.lastLaunch = Date(timeIntervalSince1970: 1_800_000_000)
         let launched = PortMenuBuilder.text(of: PortMenuBuilder.build(rows: [], records: [fallen], env: present))
         check("menú: tras un lanzamiento aparece Ver log y Carpeta de logs", launched.contains("> Ver log") && launched.contains("> Carpeta de logs"), launched)
+    }
+}
+
+extension PortSelfTest {
+    private static func failed<T>(_ result: Result<T, PortEditError>) -> Bool {
+        if case .failure = result { return true }
+        return false
+    }
+
+    static func editing(_ base: URL) {
+        check("editar: comando vacío o de varias líneas se rechaza", failed(PortEditing.command("  ")) && failed(PortEditing.command("a\nb")))
+        check("editar: el comando se recorta", (try? PortEditing.command(" npm run dev ").get()) == "npm run dev")
+        check("editar: URL vacía borra el override", (try? PortEditing.url("").get()) == .some(nil))
+        check("editar: URL sin esquema http(s) o sin host se rechaza",
+              failed(PortEditing.url("localhost:3000")) && failed(PortEditing.url("ftp://x")) && failed(PortEditing.url("http://")))
+        check("editar: URL con host de Frappe se acepta", (try? PortEditing.url("https://zecore.localhost:8000/app").get()) == .some("https://zecore.localhost:8000/app"))
+
+        guard let fixture = try? PortFixture.load(base.appendingPathComponent("npm-worker.json")) else { return }
+        let env = PortEnvironment(fixture: fixture)
+        let rows = PortModel.rows(snapshot: fixture.snapshot, containers: [], env: env)
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ports-edit-\(getpid())")
+        try? FileManager.default.removeItem(at: dir)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("proyectos.json")
+        let registry = PortRegistry(url: file)
+        registry.observe(rows: rows)
+        guard let original = registry.records.first else { return }
+
+        _ = registry.setCommand(id: original.id, to: "pnpm dev --host")
+        let edited = registry.records[0]
+        check("editar: el comando de lanzamiento cambia y el observado conserva el original",
+              edited.commandLine == "pnpm dev --host" && edited.observedCommand == "npm run dev" && edited.matchCommand == "npm run dev")
+        registry.observe(rows: rows)
+        check("editar: tras editar, el escaneo no crea un duplicado y la fila se sigue reconociendo",
+              registry.records.count == 1 && rows[0].record(in: registry.records)?.id == original.id
+                && PortMenuBuilder.fallenPinned(rows: rows, records: registry.records).isEmpty, "\(registry.records.map { $0.commandLine })")
+        check("editar: lo editado persiste", PortRegistry(url: file).records.first?.commandLine == "pnpm dev --host")
+        check("editar: lanzar usa el comando editado", PortLauncher.shellArguments(for: edited).last?.hasSuffix("exec pnpm dev --host") == true)
+        _ = registry.setCommand(id: original.id, to: "npm run dev")
+        check("editar: volver al comando original limpia el observado", registry.records[0].observedCommand == nil)
+        check("editar: un comando inválido no cambia nada", failed(registry.setCommand(id: original.id, to: "")) && registry.records[0].commandLine == "npm run dev")
+
+        _ = registry.setURL(id: original.id, to: "https://app.localhost:5173/")
+        let withURL = PortMenuBuilder.text(of: PortMenuBuilder.build(rows: rows, records: registry.records, env: env, context: PortActionContext(myUID: 501)))
+        check("editar URL: Abrir y Copiar URL usan el override y se ve en el menú",
+              withURL.contains("> Abrir  https://app.localhost:5173/") && withURL.contains("> Editar URL…  https://app.localhost:5173/")
+                && withURL.contains("> Editar comando…"), withURL)
+        _ = registry.setURL(id: original.id, to: "")
+        let without = PortMenuBuilder.text(of: PortMenuBuilder.build(rows: rows, records: registry.records, env: env, context: PortActionContext(myUID: 501)))
+        check("editar URL: sin override vuelve a localhost", without.contains("> Abrir  http://localhost:5173") && without.contains("> Editar URL…\n"), without)
+        check("editar: un proyecto desconocido se rechaza", failed(registry.setURL(id: UUID(), to: "")))
     }
 }

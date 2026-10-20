@@ -28,6 +28,47 @@ struct ProjectRecord: Codable, Equatable {
     var lastSeen: Date
     var lastLaunch: Date?
     var managed: ProcIdentity?
+    /// Cómo ve el escaneo este comando cuando `commandLine` se editó a mano; sigue siendo la llave de coincidencia.
+    var observedCommand: String?
+
+    /// Llave para reconocer la fila viva: lo que vio el escaneo, no lo que se edite para lanzar.
+    var matchCommand: String {
+        observedCommand ?? commandLine
+    }
+}
+
+/// Validación de lo que el usuario escribe en «Editar comando…» y «Editar URL…».
+struct PortEditError: Error, Equatable {
+    var message: String
+    init(_ message: String) {
+        self.message = message
+    }
+}
+
+enum PortEditing {
+    static func command(_ text: String) -> Result<String, PortEditError> {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty {
+            return .failure(PortEditError("El comando no puede estar vacío."))
+        }
+        if trimmed.contains("\n") || trimmed.contains("\r") || trimmed.contains("\0") {
+            return .failure(PortEditError("El comando debe ser una sola línea."))
+        }
+        return .success(trimmed)
+    }
+
+    /// Vacío borra el override; si no, debe ser http o https con host.
+    static func url(_ text: String) -> Result<String?, PortEditError> {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty {
+            return .success(nil)
+        }
+        guard let components = URLComponents(string: trimmed), let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https", let host = components.host, !host.isEmpty else {
+            return .failure(PortEditError("La URL debe empezar con http:// o https:// e incluir un host."))
+        }
+        return .success(trimmed)
+    }
 }
 
 /// Datos mínimos para fijar una fila; el menú los lleva en la acción.
@@ -155,7 +196,7 @@ final class PortRegistry {
             // del comando registrado (python3 reaparece como Python.app/…/Python).
             let launcherIdentity = row.launcher?.identity
             let index = projects.firstIndex(where: { $0.managed != nil && $0.managed == launcherIdentity })
-                ?? projects.firstIndex(where: { $0.cwd == cwd && $0.commandLine == row.commandLine })
+                ?? projects.firstIndex(where: { $0.cwd == cwd && $0.matchCommand == row.commandLine })
             if let index = index {
                 projects[index].lastSeen = current
                 let ports = Array(Set(projects[index].expectedPorts + row.ports)).sorted()
@@ -201,7 +242,7 @@ final class PortRegistry {
         lock.lock()
         defer { lock.unlock() }
         let env = PortEnvFilter.filter(request.env)
-        if let index = projects.firstIndex(where: { $0.cwd == request.cwd && $0.commandLine == request.commandLine }) {
+        if let index = projects.firstIndex(where: { $0.cwd == request.cwd && $0.matchCommand == request.commandLine }) {
             projects[index].pinned = true
             projects[index].source = projects[index].source == .wrapper ? .wrapper : .pinned
             projects[index].expectedPorts = Array(Set(projects[index].expectedPorts + request.ports)).sorted()
@@ -222,7 +263,7 @@ final class PortRegistry {
     func register(_ request: PinRequest, source: RecordSource) -> ProjectRecord {
         lock.lock()
         defer { lock.unlock() }
-        if let existing = projects.first(where: { $0.cwd == request.cwd && $0.commandLine == request.commandLine }) {
+        if let existing = projects.first(where: { $0.cwd == request.cwd && $0.matchCommand == request.commandLine }) {
             return existing
         }
         let record = ProjectRecord(
@@ -263,6 +304,48 @@ final class PortRegistry {
         }
         projects[index].managed = nil
         writeLocked()
+    }
+
+    /// Cambia el comando con el que se lanza; la fila viva se sigue reconociendo por lo que vio el escaneo.
+    @discardableResult
+    func setCommand(id: UUID, to text: String) -> Result<ProjectRecord, PortEditError> {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let index = projects.firstIndex(where: { $0.id == id }) else {
+            return .failure(PortEditError("El proyecto ya no está en el registro."))
+        }
+        switch PortEditing.command(text) {
+        case .failure(let error):
+            return .failure(error)
+        case .success(let command):
+            if projects[index].observedCommand == nil, command != projects[index].commandLine {
+                projects[index].observedCommand = projects[index].commandLine
+            }
+            if command == projects[index].observedCommand {
+                projects[index].observedCommand = nil
+            }
+            projects[index].commandLine = command
+            writeLocked()
+            return .success(projects[index])
+        }
+    }
+
+    /// Fija o borra (texto vacío) el override de la URL que abre «Abrir».
+    @discardableResult
+    func setURL(id: UUID, to text: String) -> Result<ProjectRecord, PortEditError> {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let index = projects.firstIndex(where: { $0.id == id }) else {
+            return .failure(PortEditError("El proyecto ya no está en el registro."))
+        }
+        switch PortEditing.url(text) {
+        case .failure(let error):
+            return .failure(error)
+        case .success(let url):
+            projects[index].openURL = url
+            writeLocked()
+            return .success(projects[index])
+        }
     }
 
     /// Desfija; el registro queda como inferido y vuelve a expirar a los 30 días.
@@ -306,6 +389,6 @@ extension PortRow {
         if let identity = launcher?.identity, let managed = records.first(where: { $0.managed == identity }) {
             return managed
         }
-        return records.first { $0.cwd == cwd && $0.commandLine == commandLine }
+        return records.first { $0.cwd == cwd && $0.matchCommand == commandLine }
     }
 }

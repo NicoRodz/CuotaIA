@@ -12,6 +12,8 @@ enum PortAction: Equatable {
     case forceKill(PortRowRef)
     case brew(verb: String, formula: String, PortRowRef)
     case launch(UUID)
+    case editCommand(UUID)
+    case editURL(UUID)
     case relaunchBackground(PortRowRef)
     case restart(PortRowRef, UUID)
     case viewLog(String)
@@ -77,8 +79,9 @@ enum PortMenuBuilder {
         return row.category == .service && row.ports.count == 1 && databasePorts.contains(row.primaryPort)
     }
 
-    static func url(for row: PortRow, probe: ProbeResult? = nil) -> String {
-        "\(probe?.scheme ?? "http")://localhost:\(row.primaryPort)"
+    /// El override del registro manda: Frappe elige el sitio por Host y `localhost` no basta.
+    static func url(for row: PortRow, probe: ProbeResult? = nil, record: ProjectRecord? = nil) -> String {
+        record?.openURL ?? "\(probe?.scheme ?? "http")://localhost:\(row.primaryPort)"
     }
 
     /// Las líneas de «qué contiene»; sin sonda no se inventa nada.
@@ -284,7 +287,7 @@ enum PortMenuBuilder {
             if isDatabase(row) || !(probe?.speaksWeb ?? true) {
                 actions.append(.action(title: "Copiar dirección", hint: nil, .copy("localhost:\(row.primaryPort)")))
             } else {
-                let url = self.url(for: row, probe: probe)
+                let url = self.url(for: row, probe: probe, record: record)
                 actions.append(.action(title: "Abrir", hint: url, .openURL(url)))
                 actions.append(.action(title: "Copiar URL", hint: nil, .copy(url)))
             }
@@ -300,6 +303,11 @@ enum PortMenuBuilder {
         if !control.isEmpty {
             items.append(.separator)
             items.append(contentsOf: control)
+        }
+        if let record = record, row.category == .dev {
+            items.append(.separator)
+            items.append(.action(title: "Editar comando…", hint: nil, .editCommand(record.id)))
+            items.append(.action(title: "Editar URL…", hint: record.openURL.map { PortFormat.truncate($0, to: 40) }, .editURL(record.id)))
         }
         if let record = record, record.pinned {
             items.append(.separator)
@@ -390,6 +398,9 @@ enum PortMenuBuilder {
         }
         items += [
             .action(title: "Mostrar en Finder", hint: nil, .revealInFinder(record.cwd)),
+            .separator,
+            .action(title: "Editar comando…", hint: nil, .editCommand(record.id)),
+            .action(title: "Editar URL…", hint: record.openURL.map { PortFormat.truncate($0, to: 40) }, .editURL(record.id)),
             .separator,
             .action(title: "Desfijar proyecto", hint: nil, .unpin(record.id))
         ]

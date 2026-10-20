@@ -360,6 +360,14 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
             confirm(ref, verb: verb == "restart" ? "Reiniciar" : "Detener") { [weak self] in self?.brew(verb: verb, formula: formula) }
         case .launch(let id):
             launch(recordId: id)
+        case .editCommand(let id):
+            edit(recordId: id, title: "Editar comando", field: { $0.commandLine }) { [registry] id, text in
+                registry.setCommand(id: id, to: text).map { _ in () }
+            }
+        case .editURL(let id):
+            edit(recordId: id, title: "Editar URL", field: { $0.openURL ?? "" }) { [registry] id, text in
+                registry.setURL(id: id, to: text).map { _ in () }
+            }
         case .relaunchBackground(let ref):
             relaunchInBackground(ref)
         case .restart(let ref, let id):
@@ -376,6 +384,46 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
                 atPath: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
             )
             NSWorkspace.shared.open(URL(fileURLWithPath: directory))
+        }
+    }
+
+    // MARK: Editar
+
+    /// NSAlert con un campo de texto; si el registro rechaza lo escrito, lo dice y vuelve a preguntar.
+    private func edit(
+        recordId: UUID,
+        title: String,
+        field: (ProjectRecord) -> String,
+        apply: (UUID, String) -> Result<Void, PortEditError>
+    ) {
+        guard let record = registry.record(id: recordId) else {
+            return
+        }
+        var text = field(record)
+        var message = record.name + " · " + PortFormat.shortPath(record.cwd, home: env.home)
+        while true {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = title
+            alert.informativeText = message
+            let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 440, height: 24))
+            input.stringValue = text
+            input.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+            alert.accessoryView = input
+            alert.addButton(withTitle: "Guardar")
+            alert.addButton(withTitle: "Cancelar")
+            alert.window.initialFirstResponder = input
+            guard alert.runModal() == .alertFirstButtonReturn else {
+                return
+            }
+            text = input.stringValue
+            switch apply(recordId, text) {
+            case .success:
+                respec()
+                return
+            case .failure(let error):
+                message = error.message
+            }
         }
     }
 

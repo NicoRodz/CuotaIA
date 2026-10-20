@@ -122,11 +122,26 @@ enum PortsCLI {
             url = URL(fileURLWithPath: args[index + 1])
         }
         let writes = args.contains("--observe") || args.contains("--pin") || args.contains("--unpin")
+            || args.contains("--set-command") || args.contains("--set-url")
         if writes && !args.contains("--file") {
             fputs("--observe, --pin y --unpin exigen --file <ruta>: la CLI no escribe en el registro real\n", stderr)
             return 2
         }
         let registry = PortRegistry(url: url)
+        for (flag, isCommand) in [("--set-command", true), ("--set-url", false)] {
+            guard let index = args.firstIndex(of: flag), index + 2 < args.count else {
+                continue
+            }
+            guard let record = registry.records.first(where: { $0.name == args[index + 1] }) else {
+                fputs("sin proyecto llamado \(args[index + 1]) en \(url.path)\n", stderr)
+                return 1
+            }
+            let result = isCommand ? registry.setCommand(id: record.id, to: args[index + 2]) : registry.setURL(id: record.id, to: args[index + 2])
+            if case .failure(let error) = result {
+                fputs("rechazado: \(error.message)\n", stderr)
+                return 1
+            }
+        }
         if writes {
             let env = PortEnvironment.live()
             guard let rows = try? LivePorts.rows(env: env) else {
@@ -159,7 +174,9 @@ enum PortsCLI {
             print(
                 "\(record.pinned ? "FIJADO " : "       ")\(record.source.rawValue.padding(toLength: 9, withPad: " ", startingAt: 0))" +
                     "\(record.name) :\(record.expectedPorts.map(String.init).joined(separator: ",")) " +
-                    "cmd=\(PortFormat.truncate(record.commandLine, to: 60)) cwd=\(record.cwd) env=\(record.env)"
+                    "cmd=\(PortFormat.truncate(record.commandLine, to: 60)) cwd=\(record.cwd) env=\(record.env)" +
+                    (record.observedCommand.map { " observado=\(PortFormat.truncate($0, to: 40))" } ?? "") +
+                    (record.openURL.map { " url=\($0)" } ?? "")
             )
         }
         print("\(registry.records.count) registros")
