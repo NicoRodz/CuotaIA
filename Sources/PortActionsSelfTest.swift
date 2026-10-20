@@ -118,6 +118,7 @@ extension PortSelfTest {
         concurrentRegistry(base)
         redaction(base)
         responsiveness(base)
+        logsAndZombies()
     }
 
     private static func npmWorker(_ base: URL) -> (PortFixture, PortRow)? {
@@ -841,5 +842,51 @@ extension PortSelfTest {
         check("Forzar responde al tiro mientras otro lanzamiento espera su puerto", answered && elapsed < 0.6 && !report.sent.isEmpty,
               String(format: "respondió en %.2f s", elapsed))
         check("el aviso del lanzamiento lento llega después, con su espera completa", launchDone.wait(timeout: .now() + 3) == .success && notices.contains("slow no arrancó"), "\(notices)")
+    }
+}
+
+extension PortSelfTest {
+    static func logsAndZombies() {
+        let dir = NSTemporaryDirectory() + "ports-nits-\(getpid())"
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+
+        // Un log que el proceso sigue escribiendo se rota por tamaño sin cerrarle el descriptor.
+        let log = dir + "/run.log"
+        FileManager.default.createFile(atPath: log, contents: Data(repeating: 65, count: 2_000))
+        let fd = open(log, O_WRONLY | O_APPEND)
+        check("logs: por debajo del límite no rota mientras corre", !PortLogs.rotateWhileRunning(log, limit: 5_000))
+        let rotated = PortLogs.rotateWhileRunning(log, limit: 1_000)
+        let old = (try? Data(contentsOf: URL(fileURLWithPath: log + ".1")))?.count ?? -1
+        let current = ((try? FileManager.default.attributesOfItem(atPath: log))?[.size] as? UInt64) ?? 99
+        check("logs: rota mientras corre: copia al .1 y trunca el original", rotated && old == 2_000 && current == 0, "rotó \(rotated), .1 \(old) B, log \(current) B")
+        _ = "después\n".withCString { write(fd, $0, strlen($0)) }
+        close(fd)
+        let after = (try? String(contentsOfFile: log, encoding: .utf8)) ?? ""
+        check("logs: el proceso sigue escribiendo en el mismo archivo, desde el principio", after == "después\n", after)
+
+        // Un hijo que termina no queda zombi.
+        let record = ProjectRecord(
+            id: UUID(), name: "corto", cwd: dir, commandLine: "true", shellMode: .login, env: [:], expectedPorts: [],
+            openURL: nil, source: .wrapper, pinned: false, lastSeen: Date(), lastLaunch: nil, managed: nil
+        )
+        guard let launched = try? PortLauncher.spawn(record: record, logsDirectory: dir + "/logs") else {
+            check("zombis: se pudo lanzar el hijo corto", false)
+            return
+        }
+        let pid = launched.identity.pid
+        var gone = false
+        for _ in 0..<40 {
+            if kill(pid, 0) != 0 && errno == ESRCH {
+                gone = true
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        if !gone {
+            var status: Int32 = 0
+            waitpid(pid, &status, WNOHANG)
+        }
+        check("zombis: un hijo lanzado que termina se recoge con waitpid y desaparece", gone, "pid \(pid) sigue como zombi")
     }
 }

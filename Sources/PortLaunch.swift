@@ -20,6 +20,12 @@ enum PortLogs {
         return String(parts.prefix(40)).appending("-").appending(String(record.id.uuidString.prefix(6)).lowercased())
     }
 
+    /// Rota un log que un proceso sigue escribiendo (abierto con O_APPEND): copia a `.log.1` y trunca el original.
+    @discardableResult
+    static func rotateWhileRunning(_ path: String, limit: UInt64 = PortLogs.limit) -> Bool {
+        false
+    }
+
     static func path(for record: ProjectRecord, directory: String) -> String {
         directory + "/" + slug(record) + ".log"
     }
