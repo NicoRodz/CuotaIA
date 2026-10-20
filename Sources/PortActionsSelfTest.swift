@@ -492,10 +492,10 @@ private final class SupervisorBench {
         var date = Date(timeIntervalSince1970: 1_800_000_000)
     }
 
-    func advance(_ seconds: TimeInterval, rows: [PortRow] = []) {
+    func advance(_ seconds: TimeInterval, rows: [PortRow] = [], scannedAt: Date? = nil) {
         date.addTimeInterval(seconds)
         clockBox.date = date
-        supervisor.tick(rows: rows)
+        supervisor.tick(rows: rows, scannedAt: scannedAt ?? date)
     }
 
     func cleanup() {
@@ -639,6 +639,30 @@ extension PortSelfTest {
             for _ in 0..<10 { bench.advance(1) }
             check("supervisor: auto-relanzado solo para lo que lanzó la app: un fijado ajeno solo avisa",
                   bench.launches.isEmpty && bench.notices == ["api se cayó"], "\(bench.launches.count) \(bench.notices)")
+        }
+
+        // 4b. Tras «Cerrar», las filas de un escaneo anterior no cuentan y el cierre no produce un aviso falso.
+        for autoRestart in [false, true] {
+            let bench = SupervisorBench(name: "stale\(autoRestart)")
+            defer { bench.cleanup() }
+            let record = bench.makeManaged(autoRestart: autoRestart)
+            guard let fixture = try? PortFixture.load(base.appendingPathComponent("npm-worker.json")) else { return }
+            var row = PortModel.rows(snapshot: fixture.snapshot, containers: [], env: PortEnvironment(fixture: fixture))[0]
+            row.cwd = "/Users/t/dev/api"
+            row.commandLine = "npm run dev"
+            bench.advance(1, rows: [row])
+            let scanBeforeStop = bench.date
+            bench.advance(1, rows: [row])
+            bench.supervisor.manualStop(record.id)
+            bench.alive.removeAll()
+            bench.advance(1, rows: [row], scannedAt: scanBeforeStop)
+            bench.advance(1, rows: [row], scannedAt: scanBeforeStop)
+            bench.advance(1, rows: [row])
+            bench.advance(1, rows: [])
+            for _ in 0..<12 { bench.advance(1, rows: []) }
+            check("supervisor: tras Cerrar, filas de escaneos anteriores no producen «se cayó» ni relanzan (autoRestart \(autoRestart))",
+                  bench.notices.isEmpty && bench.launches.isEmpty && bench.supervisor.statuses().values.first != .failed,
+                  "\(bench.notices) \(bench.launches.count)")
         }
 
         // 5. El menú.

@@ -88,7 +88,7 @@ final class PortSupervisor {
         return result
     }
 
-    func tick(rows: [PortRow]) {
+    func tick(rows: [PortRow], scannedAt: Date? = nil) {
         let current = now()
         for record in registry.records where record.pinned {
             var state = states[record.id] ?? State()
