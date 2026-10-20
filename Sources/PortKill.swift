@@ -165,6 +165,7 @@ enum PortKill {
     static func plan(
         row: PortRow,
         table: ProcessTable,
+        managed: Set<ProcIdentity> = [],
         selfPid: Int32 = getpid(),
         selfPgid: Int32 = getpgrp(),
         myUID: UInt32 = getuid()

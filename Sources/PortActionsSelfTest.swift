@@ -60,9 +60,11 @@ private struct KillFixture: Codable {
         var sent: [String]
         var skipped: Int
     }
-    var fixture: String
+    var fixture: String?
+    var inline: PortFixture?
     var port: UInt16
     var overrides: [String: UInt64]
+    var managed: [Int32]?
     var expect: Expect
 }
 
@@ -72,14 +74,17 @@ extension PortSelfTest {
         let killDirectory = directory + "/kill"
         let names = ((try? FileManager.default.contentsOfDirectory(atPath: killDirectory)) ?? [])
             .filter { $0.hasSuffix(".json") }.sorted()
-        check("fixtures de kill en \(killDirectory)", names.count >= 5)
+        check("fixtures de kill en \(killDirectory)", names.count >= 12)
         for name in names {
             let label = String(name.dropLast(".json".count))
             do {
                 let spec = try JSONDecoder().decode(
                     KillFixture.self, from: Data(contentsOf: URL(fileURLWithPath: killDirectory + "/" + name))
                 )
-                let fixture = try PortFixture.load(base.appendingPathComponent(spec.fixture))
+                guard let fixture = try spec.inline ?? spec.fixture.map({ try PortFixture.load(base.appendingPathComponent($0)) }) else {
+                    check("kill \(label)", false, "sin fixture")
+                    continue
+                }
                 let rows = PortModel.rows(snapshot: fixture.snapshot, containers: fixture.containers, env: PortEnvironment(fixture: fixture))
                 guard let row = rows.first(where: { $0.ports.contains(spec.port) }) else {
                     check("kill \(label)", false, "sin fila en :\(spec.port)")
@@ -89,7 +94,8 @@ extension PortSelfTest {
                 for (pid, start) in spec.overrides {
                     table.startOverrides[Int32(pid)!] = start
                 }
-                let plan = PortKill.plan(row: row, table: table, selfPid: 99_999, selfPgid: 99_999, myUID: 501)
+                let managed = Set((spec.managed ?? []).compactMap { pid in fixture.snapshot.processes.first { $0.identity.pid == pid }?.identity })
+                let plan = PortKill.plan(row: row, table: table, managed: managed, selfPid: 99_999, selfPgid: 99_999, myUID: 501)
                 let report = PortKill.signal(SIGTERM, plan: plan, table: table)
                 let ok = plan.mode.rawValue == spec.expect.mode && report.sent == spec.expect.sent
                     && report.skipped.count == spec.expect.skipped
