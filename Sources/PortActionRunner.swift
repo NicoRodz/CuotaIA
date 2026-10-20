@@ -71,7 +71,6 @@ final class PortActionRunner {
 
     private let gate = NSLock()
     private var pending: [String: [(@escaping () -> Void) -> Void]] = [:]
-    private var latest: [String: ProcIdentity] = [:]
     /// Instancia reemplazada por una acción → la que la sustituyó.
     private var replaced: [ProcIdentity: ProcIdentity] = [:]
 
@@ -108,19 +107,19 @@ final class PortActionRunner {
         }
     }
 
-    /// La fila de un escaneo viejo se redirige a la instancia nueva solo si es justo la que una acción previa
-    /// reemplazó (mismo pid y hora de inicio) o si su dueño ya murió. Cualquier otra fila, por ejemplo otra
-    /// instancia del mismo proyecto en otro puerto, se queda como está.
+    /// La fila de un escaneo viejo se redirige a la instancia nueva solo si es justo una que una acción previa
+    /// reemplazó (mismo pid y hora de inicio), siguiendo la cadena A→A'→A''. Una fila cuyo dueño murió por
+    /// otra vía, o de otra instancia del proyecto, se queda como está: «ya no corre» o su propia señal.
     private func target(_ row: PortRow, key: String, table: ProcessTable) -> PortRow {
         gate.lock()
-        let successor = row.identities.compactMap { replaced[$0] }.first
-        let newest = latest[key]
-        gate.unlock()
-        func alive(_ identity: ProcIdentity) -> PortProcess? {
-            table.process(pid: identity.pid).flatMap { $0.identity == identity ? $0 : nil }
+        var successor = row.identities.compactMap { replaced[$0] }.first
+        var visited = Set<ProcIdentity>()
+        while let next = successor, !visited.contains(next), let further = replaced[next] {
+            visited.insert(next)
+            successor = further
         }
-        let ownersGone = row.identities.allSatisfy { alive($0) == nil }
-        guard let identity = successor ?? (ownersGone ? newest : nil), let process = alive(identity) else {
+        gate.unlock()
+        guard let identity = successor, let process = table.process(pid: identity.pid), process.identity == identity else {
             return row
         }
         return PortRow.synthetic(process: process, ports: row.ports, addresses: row.addresses)
@@ -166,7 +165,6 @@ final class PortActionRunner {
                             let launched = try spawn(record, logsDirectory)
                             adopt(record.id, launched.identity)
                             gate.lock()
-                            latest[key] = launched.identity
                             for identity in chosen.identities {
                                 replaced[identity] = launched.identity
                             }
