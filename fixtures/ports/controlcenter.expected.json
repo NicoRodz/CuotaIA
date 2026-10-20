@@ -1,0 +1,47 @@
+[
+  {
+    "category": "system",
+    "command": "/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter",
+    "exposure": "lan",
+    "multiplicity": 1,
+    "name": "ControlCenter",
+    "orphan": false,
+    "pids": [
+      659
+    ],
+    "ports": [
+      5000
+    ],
+    "uptime": "2 h 0 min"
+  },
+  {
+    "category": "system",
+    "command": "/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter",
+    "exposure": "lan",
+    "multiplicity": 1,
+    "name": "ControlCenter",
+    "orphan": false,
+    "pids": [
+      659
+    ],
+    "ports": [
+      7000
+    ],
+    "uptime": "2 h 0 min"
+  },
+  {
+    "category": "system",
+    "command": "rapportd",
+    "exposure": "lan",
+    "multiplicity": 1,
+    "name": "rapportd",
+    "orphan": false,
+    "pids": [
+      640
+    ],
+    "ports": [
+      54718
+    ],
+    "uptime": "2 h 0 min"
+  }
+]

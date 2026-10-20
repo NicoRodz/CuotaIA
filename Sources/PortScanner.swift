@@ -21,6 +21,8 @@ struct PortProcess: Codable, Equatable {
     var ppid: Int32
     var pgid: Int32
     var uid: UInt32
+    /// Tiene terminal de control (`PROC_FLAG_CONTROLT`); sin ella y con ppid 1 es un huérfano.
+    var hasTTY: Bool
     var name: String
     var path: String?
     var argv: [String]
@@ -41,15 +43,6 @@ protocol PortSource {
     func snapshot() throws -> PortSnapshot
 }
 
-/// Lee un snapshot guardado en disco, para verificar la lógica pura sin tocar la máquina.
-struct FixturePortSource: PortSource {
-    let url: URL
-
-    func snapshot() throws -> PortSnapshot {
-        try JSONDecoder().decode(PortSnapshot.self, from: Data(contentsOf: url))
-    }
-}
-
 /// Filtro del entorno de un proceso: lista blanca ampliable y lista negra que siempre gana.
 /// Vive junto a la lectura de `KERN_PROCARGS2` para que un secreto no salga del escáner.
 enum PortEnvFilter {
@@ -66,7 +59,7 @@ enum PortEnvFilter {
         return denied.firstMatch(in: name, options: [], range: range) != nil
     }
 
-    static func filter(_ env: [String: String]) -> [String: String] {
+    static func filter(_ env: [String: String], allowed: Set<String> = PortEnvFilter.allowed) -> [String: String] {
         env.filter { allowed.contains($0.key) && !isDenied($0.key) }
     }
 }
@@ -80,6 +73,7 @@ private enum ProcInfo {
     static let fdTypeSocket: UInt32 = 2
     static let sockInfoTCP: Int32 = 2
     static let tcpStateListen: Int32 = 1
+    static let flagControlTerminal: UInt32 = 2
     static let inIPv4: UInt8 = 1
     static let inIPv6: UInt8 = 2
 }
@@ -238,6 +232,7 @@ struct LivePortSource: PortSource {
             ppid: Int32(info.pbi_ppid),
             pgid: Int32(info.pbi_pgid),
             uid: info.pbi_uid,
+            hasTTY: info.pbi_flags & ProcInfo.flagControlTerminal != 0,
             name: name,
             path: path,
             argv: args.argv,

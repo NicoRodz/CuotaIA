@@ -9,10 +9,22 @@ enum PortsCLI {
             return scan(Array(args.dropFirst()))
         case "--ports-lsof-diff":
             return lsofDiff()
+        case "--ports-selftest":
+            return PortSelfTest.run(directory: args.count > 1 ? args[1] : fixturesDirectory())
         default:
             fputs("modo desconocido: \(args.first ?? "")\n", stderr)
             return 2
         }
+    }
+
+    /// `fixtures/ports` junto al ejecutable (`CuotaIA.app/Contents/MacOS`) o bajo el directorio actual.
+    private static func fixturesDirectory() -> String {
+        let beside = URL(fileURLWithPath: CommandLine.arguments[0])
+            .resolvingSymlinksInPath()
+            .deletingLastPathComponent()
+            .appendingPathComponent("../../../fixtures/ports")
+            .standardized.path
+        return FileManager.default.fileExists(atPath: beside) ? beside : "fixtures/ports"
     }
 
     /// Escanea la máquina real y lo imprime como tabla o como JSON del snapshot.
