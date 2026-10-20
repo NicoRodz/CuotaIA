@@ -107,6 +107,7 @@ extension PortSelfTest {
         launching(base)
         editing(base)
         wrapper(base)
+        supervising(base)
     }
 
     private static func npmWorker(_ base: URL) -> (PortFixture, PortRow)? {
@@ -407,5 +408,217 @@ extension PortSelfTest {
         other.register(request, source: .wrapper)
         check("ports-run: capturar sobre un inferido lo asciende a wrapper y completa el env",
               other.records.count == 1 && other.records[0].source == .wrapper && other.records[0].env == ["PORT": "3000", "NODE_ENV": "development"], "\(other.records)")
+    }
+}
+
+private final class SupervisorBench {
+    var date = Date(timeIntervalSince1970: 1_800_000_000)
+    var alive = Set<ProcIdentity>()
+    var launches: [Date] = []
+    var notices: [String] = []
+    var nextPid: Int32 = 9_000
+    var failLaunch = false
+    let registry: PortRegistry
+    var supervisor: PortSupervisor!
+    let directory: URL
+
+    init(name: String) {
+        directory = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ports-sup-\(name)-\(getpid())")
+        try? FileManager.default.removeItem(at: directory)
+        let clock = ClockBox()
+        registry = PortRegistry(url: directory.appendingPathComponent("proyectos.json"), now: { clock.date })
+        clockBox = clock
+        supervisor = PortSupervisor(
+            registry: registry,
+            now: { [unowned self] in self.date },
+            isAlive: { [unowned self] in self.alive.contains($0) },
+            launch: { [unowned self] record in
+                self.launches.append(self.date)
+                if self.failLaunch { return false }
+                self.nextPid += 1
+                let identity = ProcIdentity(pid: self.nextPid, startMicros: UInt64(self.date.timeIntervalSince1970 * 1_000_000))
+                self.alive.insert(identity)
+                self.registry.markLaunched(id: record.id, identity: identity)
+                return true
+            },
+            notify: { [unowned self] title, _, _ in self.notices.append(title) }
+        )
+    }
+
+    var clockBox: ClockBox
+
+    final class ClockBox {
+        var date = Date(timeIntervalSince1970: 1_800_000_000)
+    }
+
+    func advance(_ seconds: TimeInterval, rows: [PortRow] = []) {
+        date.addTimeInterval(seconds)
+        clockBox.date = date
+        supervisor.tick(rows: rows)
+    }
+
+    func cleanup() {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    /// Un fijado lanzado por la app, vivo, con auto-relanzado opcional.
+    func makeManaged(autoRestart: Bool) -> ProjectRecord {
+        let record = registry.register(
+            PinRequest(name: "api", cwd: "/Users/t/dev/api", commandLine: "npm run dev", ports: [3000], env: [:]), source: .wrapper
+        )
+        registry.pin(PinRequest(name: "api", cwd: "/Users/t/dev/api", commandLine: "npm run dev", ports: [3000], env: [:]))
+        let identity = ProcIdentity(pid: 8_000, startMicros: 1)
+        alive.insert(identity)
+        registry.markLaunched(id: record.id, identity: identity)
+        if autoRestart {
+            registry.setAutoRestart(id: record.id, to: true)
+        }
+        return registry.record(id: record.id)!
+    }
+
+    func killManaged() {
+        if let identity = registry.records.first?.managed {
+            alive.remove(identity)
+        }
+    }
+}
+
+extension PortSelfTest {
+    static func supervising(_ base: URL) {
+        check("supervisor: backoff 1, 2, 4, 8, 16 s con tope de 30 s y 5 intentos",
+              (0..<5).map { PortSupervisor.delay(forAttempt: $0) } == [1, 2, 4, 8, 16]
+                && PortSupervisor.delayCap == 30 && PortSupervisor.maxAttempts == 5 && PortSupervisor.stableAfter == 30)
+
+        // 1. Por defecto solo avisa: una vez, estado caído y sin relanzar.
+        do {
+            let bench = SupervisorBench(name: "default")
+            defer { bench.cleanup() }
+            _ = bench.makeManaged(autoRestart: false)
+            bench.advance(1)
+            bench.advance(1)
+            check("supervisor: un fijado vivo no avisa", bench.notices.isEmpty)
+            bench.alive.removeAll()
+            bench.advance(1)
+            bench.advance(1)
+            bench.advance(5)
+            check("supervisor: por defecto solo avisa una vez y no relanza", bench.notices == ["api se cayó"] && bench.launches.isEmpty, "\(bench.notices) \(bench.launches.count)")
+            check("supervisor: el estado es caído", bench.supervisor.statuses().values.first == .fallen)
+        }
+        do {
+            let bench = SupervisorBench(name: "coldstart")
+            defer { bench.cleanup() }
+            _ = bench.makeManaged(autoRestart: true)
+            bench.alive.removeAll()
+            bench.advance(1)
+            bench.advance(30)
+            check("supervisor: un fijado ya caído al iniciar la app no avisa ni relanza", bench.notices.isEmpty && bench.launches.isEmpty, "\(bench.notices)")
+        }
+
+        // 2. Auto-relanzado opt-in: backoff y Fallido tras 5 intentos que no se sostienen.
+        do {
+            let bench = SupervisorBench(name: "backoff")
+            defer { bench.cleanup() }
+            _ = bench.makeManaged(autoRestart: true)
+            bench.advance(1)
+            let start = bench.date
+            bench.killManaged()
+            var elapsed: [Int] = []
+            var seen = 0
+            for _ in 0..<80 {
+                bench.advance(1)
+                if bench.launches.count > seen {
+                    seen = bench.launches.count
+                    elapsed.append(Int(bench.date.timeIntervalSince(start)))
+                    bench.killManaged()
+                }
+            }
+            let gaps = zip(elapsed.dropFirst(), elapsed).map { $0 - $1 }
+            check("supervisor: exactamente 5 relanzamientos", bench.launches.count == 5, "\(elapsed)")
+            let expectedGaps: [Int] = [2, 4, 8, 16]
+            let gapsMatch = gaps.count == 4 && (0..<4).allSatisfy { abs(gaps[$0] - expectedGaps[$0]) <= 1 }
+            check("supervisor: los intervalos crecen 2, 4, 8, 16 (más el tick de 1 s)", gapsMatch, "\(gaps) desde \(elapsed)")
+            check("supervisor: tras 5 intentos pasa a Fallido con una notificación y no relanza más",
+                  bench.notices == ["api quedó fallido"] && bench.supervisor.statuses().values.first == .failed, "\(bench.notices)")
+            bench.advance(60)
+            check("supervisor: Fallido no reintenta", bench.launches.count == 5)
+            if let id = bench.registry.records.first?.id {
+                bench.supervisor.reset(id)
+                check("supervisor: Lanzar manual limpia el Fallido", bench.supervisor.statuses().isEmpty)
+            }
+        }
+
+        // 3. Estable tras 30 s: los intentos vuelven a cero.
+        do {
+            let bench = SupervisorBench(name: "stable")
+            defer { bench.cleanup() }
+            _ = bench.makeManaged(autoRestart: true)
+            bench.advance(1)
+            bench.killManaged()
+            for _ in 0..<4 { bench.advance(1) }
+            check("supervisor: relanza tras la primera caída", bench.launches.count == 1, "\(bench.launches.count)")
+            bench.advance(10)
+            bench.killManaged()
+            bench.advance(1)
+            bench.advance(1)
+            bench.advance(1)
+            check("supervisor: caer antes de 30 s sube el retraso a 2 s", bench.launches.count == 2 && (bench.supervisor.states.values.first?.attempts ?? 0) == 2, "\(bench.launches.count)")
+            bench.advance(1)
+            bench.advance(1)
+            bench.advance(35)
+            check("supervisor: tras 30 s de uptime los intentos vuelven a cero", bench.supervisor.states.values.first?.attempts == 0, "\(String(describing: bench.supervisor.states.values.first?.attempts))")
+            bench.killManaged()
+            bench.advance(1)
+            bench.advance(1)
+            check("supervisor: después de estable el retraso vuelve a 1 s", bench.launches.count == 3, "\(bench.launches.count)")
+        }
+
+        // 4. Cierre manual y procesos ajenos.
+        do {
+            let bench = SupervisorBench(name: "manual")
+            defer { bench.cleanup() }
+            let record = bench.makeManaged(autoRestart: true)
+            bench.advance(1)
+            bench.supervisor.manualStop(record.id)
+            bench.killManaged()
+            for _ in 0..<10 { bench.advance(1) }
+            check("supervisor: un cierre manual cancela el auto-relanzado, no avisa y suelta la adopción",
+                  bench.launches.isEmpty && bench.notices.isEmpty && bench.registry.record(id: record.id)?.managed == nil, "\(bench.launches.count) \(bench.notices)")
+        }
+        do {
+            let bench = SupervisorBench(name: "foreign")
+            defer { bench.cleanup() }
+            let record = bench.makeManaged(autoRestart: true)
+            bench.registry.clearManaged(id: record.id)
+            guard let fixture = try? PortFixture.load(base.appendingPathComponent("npm-worker.json")) else { return }
+            var row = PortModel.rows(snapshot: fixture.snapshot, containers: [], env: PortEnvironment(fixture: fixture))[0]
+            row.cwd = "/Users/t/dev/api"
+            row.commandLine = "npm run dev"
+            bench.advance(1, rows: [row])
+            bench.advance(1)
+            for _ in 0..<10 { bench.advance(1) }
+            check("supervisor: auto-relanzado solo para lo que lanzó la app: un fijado ajeno solo avisa",
+                  bench.launches.isEmpty && bench.notices == ["api se cayó"], "\(bench.launches.count) \(bench.notices)")
+        }
+
+        // 5. El menú.
+        let down = ProjectRecord(
+            id: UUID(), name: "api", cwd: "/Users/t/dev/api", commandLine: "npm run dev", shellMode: .login, env: [:],
+            expectedPorts: [3000], openURL: nil, source: .pinned, pinned: true, lastSeen: Date(timeIntervalSince1970: 1_800_000_000),
+            lastLaunch: nil, managed: nil
+        )
+        let env = PortEnvironment(home: "/Users/t", now: 1_800_000_000, exists: { _ in true })
+        func menu(_ status: SupervisorStatus?, record: ProjectRecord = down) -> String {
+            var context = PortActionContext(myUID: 501)
+            if let status = status { context.supervisor[record.id] = status }
+            return PortMenuBuilder.text(of: PortMenuBuilder.build(rows: [], records: [record], env: env, context: context))
+        }
+        check("menú: estados detenido, caído, relanzando y fallido",
+              menu(nil).contains("○ api :3000 detenido") && menu(.fallen).contains("○ api :3000 caído")
+                && menu(.retrying(attempt: 2, seconds: 4)).contains("relanzando 2/5 en 4 s") && menu(.failed).contains("○ api :3000 fallido"))
+        check("menú: Lanzar sigue disponible en caído y fallido", menu(.fallen).contains("> Lanzar") && menu(.failed).contains("> Lanzar"))
+        var optIn = down
+        optIn.autoRestart = true
+        check("menú: el opt-in por proyecto se ve y se alterna", menu(nil).contains("> Auto-relanzar si cae  desactivado")
+              && menu(nil, record: optIn).contains("> Auto-relanzar si cae  activado · solo si lo lanzó la app"))
     }
 }

@@ -13,6 +13,7 @@ enum PortAction: Equatable {
     case brew(verb: String, formula: String, PortRowRef)
     case launch(UUID)
     case editCommand(UUID)
+    case toggleAutoRestart(UUID)
     case editURL(UUID)
     case relaunchBackground(PortRowRef)
     case restart(PortRowRef, UUID)
@@ -34,6 +35,7 @@ struct PortActionContext {
     var stubborn: Set<String> = []
     var keepAlivePaths: Set<String> = []
     var myUID: UInt32 = getuid()
+    var supervisor: [UUID: SupervisorStatus] = [:]
 }
 
 /// Texto de una fila del menú, separado en piezas para pintarlo con atributos.
@@ -133,7 +135,7 @@ enum PortMenuBuilder {
         if !dev.isEmpty || !fallen.isEmpty {
             entries.append(.header("Proyectos"))
             entries.append(contentsOf: dev.map { entry(for: $0, probe: probes[$0.id], records: records, env: env, context: context) })
-            entries.append(contentsOf: fallen.map { fallenEntry($0, env: env) })
+            entries.append(contentsOf: fallen.map { fallenEntry($0, env: env, status: context.supervisor[$0.id]) })
         }
         if !services.isEmpty {
             if !entries.isEmpty {
@@ -311,6 +313,7 @@ enum PortMenuBuilder {
         }
         if let record = record, record.pinned {
             items.append(.separator)
+            items.append(autoRestartAction(record))
             items.append(.action(title: "Desfijar proyecto", hint: nil, .unpin(record.id)))
         } else if let request = row.pinRequest {
             items.append(.separator)
@@ -365,13 +368,24 @@ enum PortMenuBuilder {
         }
     }
 
-    static func fallenEntry(_ record: ProjectRecord, env: PortEnvironment) -> PortMenuEntry {
+    static func fallenEntry(_ record: ProjectRecord, env: PortEnvironment, status: SupervisorStatus? = nil) -> PortMenuEntry {
         let ports = record.expectedPorts.map { ":\($0)" }.joined(separator: " ")
+        let state: String
+        switch status {
+        case .none:
+            state = "detenido"
+        case .some(.fallen):
+            state = "caído"
+        case .some(.retrying(let attempt, let seconds)):
+            state = "relanzando \(attempt)/\(PortSupervisor.maxAttempts) en \(seconds) s"
+        case .some(.failed):
+            state = "fallido"
+        }
         let label = PortRowLabel(
             running: false,
             port: "",
             text: record.name,
-            dim: "\(ports) detenido",
+            dim: "\(ports) \(state)",
             quote: nil,
             badges: ["FIJADO"]
         )
@@ -401,10 +415,19 @@ enum PortMenuBuilder {
             .separator,
             .action(title: "Editar comando…", hint: nil, .editCommand(record.id)),
             .action(title: "Editar URL…", hint: record.openURL.map { PortFormat.truncate($0, to: 40) }, .editURL(record.id)),
+            autoRestartAction(record),
             .separator,
             .action(title: "Desfijar proyecto", hint: nil, .unpin(record.id))
         ]
         return .row(label, children: items)
+    }
+
+    static func autoRestartAction(_ record: ProjectRecord) -> PortMenuEntry {
+        .action(
+            title: "Auto-relanzar si cae",
+            hint: record.autoRestart == true ? "activado · solo si lo lanzó la app" : "desactivado",
+            .toggleAutoRestart(record.id)
+        )
     }
 
     /// La carpeta del proyecto, o el `.app` si la fila es una aplicación.

@@ -30,6 +30,8 @@ enum PortsCLI {
             return docker(Array(args.dropFirst()))
         case "--ports-kill":
             return kill(Array(args.dropFirst()))
+        case "--ports-supervise":
+            return supervise(Array(args.dropFirst()))
         case "--ports-run":
             return PortRun.run(Array(args.dropFirst()))
         case "--ports-launch":
@@ -124,7 +126,7 @@ enum PortsCLI {
             url = URL(fileURLWithPath: args[index + 1])
         }
         let writes = args.contains("--observe") || args.contains("--pin") || args.contains("--unpin")
-            || args.contains("--set-command") || args.contains("--set-url")
+            || args.contains("--set-command") || args.contains("--set-url") || args.contains("--auto-restart")
         if writes && !args.contains("--file") {
             fputs("--observe, --pin y --unpin exigen --file <ruta>: la CLI no escribe en el registro real\n", stderr)
             return 2
@@ -144,7 +146,14 @@ enum PortsCLI {
                 return 1
             }
         }
-        if writes {
+        if let index = args.firstIndex(of: "--auto-restart"), index + 2 < args.count {
+            guard let record = registry.records.first(where: { $0.name == args[index + 1] }) else {
+                fputs("sin proyecto llamado \(args[index + 1]) en \(url.path)\n", stderr)
+                return 1
+            }
+            registry.setAutoRestart(id: record.id, to: args[index + 2] == "on")
+        }
+        if args.contains("--pin") || args.contains("--unpin") || args.contains("--observe") {
             let env = PortEnvironment.live()
             guard let rows = try? LivePorts.rows(env: env) else {
                 return 1
@@ -244,6 +253,14 @@ enum PortsCLI {
             return 3
         }
         print("modo: \(plan.mode.rawValue) · \(plan.reason)")
+        // Con --file se imita al menú: un cierre manual suelta la adopción y cancela el auto-relanzado.
+        if let file = value("--file", in: args) {
+            let registry = PortRegistry(url: URL(fileURLWithPath: file))
+            if let record = row.record(in: registry.records) {
+                registry.clearManaged(id: record.id)
+                print("cierre manual: \(record.name) deja de estar adoptado")
+            }
+        }
         let term = PortKill.signal(SIGTERM, plan: plan, table: table)
         (term.sent + term.skipped + term.failed).forEach { print($0) }
         if plan.mode == .refused || !term.failed.isEmpty {
@@ -266,6 +283,54 @@ enum PortsCLI {
 
     private static func value(_ flag: String, in args: [String]) -> String? {
         args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+    }
+
+    /// `--ports-supervise --file <registro> --seconds N [--logs <dir>]`: el supervisor de fijados sin la UI.
+    /// Los avisos se imprimen en vez de ir al centro de notificaciones.
+    private static func supervise(_ args: [String]) -> Int32 {
+        guard let file = value("--file", in: args), let seconds = value("--seconds", in: args).flatMap(Double.init) else {
+            fputs("uso: --ports-supervise --file <registro.json> --seconds N [--logs <dir>]\n", stderr)
+            return 2
+        }
+        let registry = PortRegistry(url: URL(fileURLWithPath: file))
+        let logs = value("--logs", in: args) ?? PortLogs.directory(home: PortEnvironment.live().home)
+        let start = Date()
+        func stamp() -> String {
+            String(format: "t=+%04.1fs", Date().timeIntervalSince(start))
+        }
+        let supervisor = PortSupervisor(
+            registry: registry,
+            isAlive: { LiveProcessTable().identity(pid: $0.pid) == $0 },
+            launch: { record in
+                do {
+                    let launched = try PortLauncher.spawn(record: record, logsDirectory: logs)
+                    registry.markLaunched(id: record.id, identity: launched.identity)
+                    print("\(stamp()) RELANZADO \(record.name) pid=\(launched.identity.pid)")
+                    return true
+                } catch {
+                    print("\(stamp()) NO SE PUDO LANZAR \(record.name): \(error)")
+                    return false
+                }
+            },
+            notify: { print("\(stamp()) AVISO: \($0) | \($1)\($2 != nil ? " [Ver log]" : "")") },
+            log: { print("\(stamp()) \($0)") }
+        )
+        let env = PortEnvironment.live()
+        var rows: [PortRow] = []
+        var lastScan = Date.distantPast
+        while Date().timeIntervalSince(start) < seconds {
+            if Date().timeIntervalSince(lastScan) >= 2, let snapshot = try? LivePortSource().snapshot() {
+                rows = PortModel.rows(snapshot: snapshot, containers: [], env: env)
+                lastScan = Date()
+            }
+            supervisor.tick(rows: rows)
+            fflush(stdout)
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        for record in registry.records where record.pinned {
+            print("estado final \(record.name): \(String(describing: supervisor.statuses()[record.id]))")
+        }
+        return 0
     }
 
     /// `--ports-launch --file <registro> --cwd <carpeta> --cmd <comando> [--port N] [--logs <dir>] [--hold S]`.

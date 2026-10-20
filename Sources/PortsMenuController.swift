@@ -20,6 +20,13 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
     /// Filas con SIGTERM enviado y puerto aún abierto a los 5 s; ofrecen Forzar con el mismo plan.
     private var stubborn: [String: KillPlan] = [:]
     private var keepAlive = Set<String>()
+    private var supervisorTimer: Timer?
+    private lazy var supervisor = PortSupervisor(
+        registry: registry,
+        isAlive: { LiveProcessTable().identity(pid: $0.pid) == $0 },
+        launch: { [weak self] record in self?.spawnForSupervisor(record) ?? false },
+        notify: { Notifier.shared.notify(title: $0, body: $1, logPath: $2) }
+    )
     private var keepAliveLoadedAt = Date.distantPast
 
     init(registry: PortRegistry = PortRegistry()) {
@@ -38,6 +45,14 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+        // El backoff va en segundos y el escaneo cada 15 s: el supervisor tiene su propio pulso.
+        let pulse = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            self.supervisor.tick(rows: self.rows)
+            self.respec()
+        }
+        RunLoop.main.add(pulse, forMode: .common)
+        supervisorTimer = pulse
     }
 
     /// Escanea en la cola utility y pinta el resultado en el hilo principal.
@@ -89,7 +104,7 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
     private func respec() {
         let alive = Set(rows.map { $0.id })
         stubborn = stubborn.filter { alive.contains($0.key) }
-        let context = PortActionContext(stubborn: Set(stubborn.keys), keepAlivePaths: keepAlive)
+        let context = PortActionContext(stubborn: Set(stubborn.keys), keepAlivePaths: keepAlive, supervisor: supervisor.statuses())
         apply(PortMenuBuilder.build(rows: rows, probes: probes, records: registry.records, env: env, context: context))
     }
 
@@ -360,6 +375,12 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
             confirm(ref, verb: verb == "restart" ? "Reiniciar" : "Detener") { [weak self] in self?.brew(verb: verb, formula: formula) }
         case .launch(let id):
             launch(recordId: id)
+        case .toggleAutoRestart(let id):
+            if let record = registry.record(id: id) {
+                registry.setAutoRestart(id: id, to: record.autoRestart != true)
+                supervisor.reset(id)
+                respec()
+            }
         case .editCommand(let id):
             edit(recordId: id, title: "Editar comando", field: { $0.commandLine }) { [registry] id, text in
                 registry.setCommand(id: id, to: text).map { _ in () }
@@ -435,6 +456,7 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
             return
         }
         let logs = PortLogs.directory(home: env.home)
+        supervisor.reset(recordId)
         actionQueue.async { [weak self] in
             self?.start(record, logsDirectory: logs)
             DispatchQueue.main.async { self?.refresh() }
@@ -485,6 +507,17 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
         restart(ref, recordId: record.id)
     }
 
+    /// Relanzado del supervisor: spawn y adopción sin esperar; el supervisor vigila los 20 s.
+    private func spawnForSupervisor(_ record: ProjectRecord) -> Bool {
+        do {
+            let launched = try PortLauncher.spawn(record: record, logsDirectory: PortLogs.directory(home: env.home))
+            registry.markLaunched(id: record.id, identity: launched.identity)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     private func restart(_ ref: PortRowRef, recordId: UUID) {
         guard let row = rows.first(where: { $0.id == ref.id }), var record = registry.record(id: recordId) else {
             tell("Ya no está", "Nada escucha ya en :\(ref.port).")
@@ -494,6 +527,7 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
             record.expectedPorts = row.ports
         }
         let logs = PortLogs.directory(home: env.home)
+        supervisor.manualStop(record.id, releaseManaged: false)
         actionQueue.async { [weak self] in
             switch PortLauncher.restart(row: row, record: record, logsDirectory: logs) {
             case .restarted(let launched):
@@ -549,6 +583,9 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
         guard let row = rows.first(where: { $0.id == ref.id }) else {
             tell("Ya no está", "Nada escucha ya en :\(ref.port).")
             return
+        }
+        if let record = row.record(in: registry.records) {
+            supervisor.manualStop(record.id)
         }
         actionQueue.async { [weak self] in
             let table = LiveProcessTable()

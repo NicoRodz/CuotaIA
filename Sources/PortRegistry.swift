@@ -30,6 +30,8 @@ struct ProjectRecord: Codable, Equatable {
     var managed: ProcIdentity?
     /// Cómo ve el escaneo este comando cuando `commandLine` se editó a mano; sigue siendo la llave de coincidencia.
     var observedCommand: String?
+    /// Opt-in: relanzar solo si cae. Solo vale para procesos que lanzó la app.
+    var autoRestart: Bool?
 
     /// Llave para reconocer la fila viva: lo que vio el escaneo, no lo que se edite para lanzar.
     var matchCommand: String {
@@ -342,6 +344,16 @@ final class PortRegistry {
             writeLocked()
             return .success(projects[index])
         }
+    }
+
+    func setAutoRestart(id: UUID, to enabled: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let index = projects.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        projects[index].autoRestart = enabled ? true : nil
+        writeLocked()
     }
 
     /// Fija o borra (texto vacío) el override de la URL que abre «Abrir».
