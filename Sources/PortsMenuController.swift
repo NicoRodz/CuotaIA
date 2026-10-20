@@ -514,7 +514,7 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
         let logs = PortLogs.directory(home: env.home)
         supervisor.manualStop(record.id, releaseManaged: false)
         let managed = managedIdentities
-        actionQueue.async { [weak self] in
+        runner.waits.async { [weak self] in
             switch PortLauncher.restart(row: row, record: record, managed: managed, logsDirectory: logs) {
             case .restarted(let launched):
                 self?.registry.markLaunched(id: record.id, identity: launched.identity)
@@ -582,14 +582,16 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
                 self?.tell("No se pudo matar :\(ref.port)", (plan.mode == .refused ? plan.reason : report.failed.joined(separator: "\n")))
                 return
             }
-            let closed = PortKill.waitForClose(plan: plan, table: table)
-            DispatchQueue.main.async {
-                if closed {
-                    self?.stubborn[ref.id] = nil
-                } else {
-                    self?.stubborn[ref.id] = plan
+            self?.runner.waits.async {
+                let closed = PortKill.waitForClose(plan: plan, table: table)
+                DispatchQueue.main.async {
+                    if closed {
+                        self?.stubborn[ref.id] = nil
+                    } else {
+                        self?.stubborn[ref.id] = plan
+                    }
+                    self?.refresh()
                 }
-                self?.refresh()
             }
         }
     }
@@ -615,7 +617,7 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
             tell("brew no encontrado", "No existe /opt/homebrew/bin/brew ni /usr/local/bin/brew.")
             return
         }
-        actionQueue.async { [weak self] in
+        runner.waits.async { [weak self] in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: brew)
             process.arguments = PortBrew.arguments(verb, formula: formula)

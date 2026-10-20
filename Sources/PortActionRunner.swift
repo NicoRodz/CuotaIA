@@ -4,6 +4,9 @@ import Foundation
 final class PortActionRunner {
     /// Cola serial de las acciones: lo que debe ejecutarse en orden.
     let control = DispatchQueue(label: "cuotaia.ports.actions", qos: .userInitiated)
+    /// Esperas largas (el puerto de un lanzamiento hasta 20 s, el cierre de uno que se mata): en paralelo y
+    /// fuera de `control`, para que Forzar y las demás acciones respondan al tiro.
+    let waits = DispatchQueue(label: "cuotaia.ports.waits", qos: .utility, attributes: .concurrent)
 
     private let spawn: (ProjectRecord, String) throws -> PortLauncher.Launched
     private let awaitStart: (PortLauncher.Launched, [UInt16]) -> PortLauncher.Outcome
@@ -28,11 +31,14 @@ final class PortActionRunner {
             do {
                 let launched = try spawn(record, logsDirectory)
                 adopt(record.id, launched.identity)
-                watch(launched, record: record)
+                waits.async { [self] in
+                    watch(launched, record: record)
+                    completion()
+                }
             } catch {
                 notify("No se pudo lanzar \(record.name)", "\(error)", nil)
+                completion()
             }
-            completion()
         }
     }
 
@@ -46,10 +52,11 @@ final class PortActionRunner {
 
     /// SIGKILL a los mismos miembros del plan, con la identidad reverificada, y espera 2 s a que cierre.
     func forceKill(plan: KillPlan, table: ProcessTable, completion: @escaping (SignalReport, Bool) -> Void) {
-        control.async {
+        control.async { [self] in
             let report = PortKill.signal(SIGKILL, plan: plan, table: table)
-            let closed = PortKill.waitForClose(plan: plan, table: table, timeout: 2)
-            completion(report, closed)
+            waits.async {
+                completion(report, PortKill.waitForClose(plan: plan, table: table, timeout: 2))
+            }
         }
     }
 }
