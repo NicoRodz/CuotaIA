@@ -157,9 +157,26 @@ extension PortSelfTest {
         node.argv = ["node", "/opt/homebrew/lib/node_modules/npm/bin/npm-cli.js", "run", "dev"]
         var make = bench
         make.argv = ["make", "dev"]
-        check("runners: bench, npm por node, make y un script cualquiera",
-              PortModel.wrapperRunner(bench) == "bench" && PortModel.wrapperRunner(node) == "npm"
-                && PortModel.wrapperRunner(make) == "make" && PortModel.wrapperRunner(plain) == nil)
+        let pkg = "{\"scripts\":{\"dev\":\"vite\",\"start\":\"node s.js\"}}"
+        let env = PortEnvironment(home: "/Users/t", now: 0, exists: { $0 == "/Users/t/p/package.json" },
+                                  read: { $0 == "/Users/t/p/package.json" ? Data(pkg.utf8) : nil })
+        func runner(_ argv: [String], cwd: String = "/Users/t/p") -> String? {
+            var item = bench
+            item.argv = argv
+            item.cwd = cwd
+            return PortModel.wrapperRunner(item, env: env)
+        }
+        node.cwd = "/Users/t/p"
+        check("runners: bench, npm por node con script definido, make y un script cualquiera",
+              PortModel.wrapperRunner(bench, env: env) == "bench" && PortModel.wrapperRunner(node, env: env) == "npm"
+                && PortModel.wrapperRunner(make, env: env) == "make" && PortModel.wrapperRunner(plain, env: env) == nil)
+        check("runners: bun, npm, pnpm y yarn solo con run <script> definido, x/exec o atajo de script",
+              runner(["bun", "run", "dev"]) == "bun" && runner(["bun", "run", "agent.ts"]) == nil && runner(["bun", "agent.ts"]) == nil
+                && runner(["bun", "dev"]) == "bun" && runner(["yarn", "dev"]) == "yarn" && runner(["pnpm", "start"]) == "pnpm"
+                && runner(["npm", "run", "build"]) == nil && runner(["bun", "x", "vite"]) == "bun" && runner(["npm", "exec", "x"]) == "npm"
+                && runner(["bunx", "vite"]) == "bunx" && runner(["yarn"]) == nil && runner(["bun", "run", "dev"], cwd: "/Users/t/otra") == nil
+                && runner(["npx", "vite"], cwd: "/Users/t/otra") == nil, "")
+        check("runners: overmind ya no es envoltorio", runner(["overmind", "start"]) == nil)
     }
 
     /// Regresión: un listener lanzado por la herramienta de un agente no arrastra al grupo del agente.

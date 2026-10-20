@@ -213,42 +213,87 @@ enum PortModel {
         return [process.name, argv0, binary].map { $0.hasPrefix("-") ? String($0.dropFirst()) : $0 }
     }
 
-    /// Envoltorios conocidos por los que se sube hacia el launcher: runners de paquetes, `make` y
-    /// los gestores de Procfile. Lo que no está aquí no se atraviesa nunca.
+    /// Envoltorios conocidos por los que se sube hacia el launcher: runners de paquetes, `make` y los
+    /// gestores de Procfile (bench corre honcho; foreman es su equivalente). `overmind` queda fuera: sus
+    /// procesos cuelgan de tmux, no del suyo. Lo que no está aquí no se atraviesa nunca.
     private static let wrapperRunners: Set<String> = [
-        "npm", "npx", "pnpm", "pnpx", "yarn", "bun", "bunx", "make", "bench", "honcho", "foreman", "overmind"
+        "npm", "npx", "pnpm", "pnpx", "yarn", "bun", "bunx", "make", "bench", "honcho", "foreman"
     ]
-    private static let scriptInterpreters: Set<String> = ["node", "nodejs", "bun", "deno", "ruby", "python", "python3"]
+    /// Los de paquetes solo cuentan con un `package.json` en su cwd que respalde lo que corren.
+    private static let packageRunners: Set<String> = ["npm", "npx", "pnpm", "pnpx", "yarn", "bun", "bunx"]
+    private static let scriptInterpreters: Set<String> = ["node", "nodejs", "deno", "ruby", "python", "python3"]
+
+    private static func stem(_ path: String) -> String {
+        var name = ((path as NSString).lastPathComponent as NSString).deletingPathExtension.lowercased()
+        if name.hasSuffix("-cli") {
+            name = String(name.dropLast(4))
+        }
+        return name
+    }
+
+    /// Scripts que define el `package.json` de una carpeta, o nil si no existe o no se lee.
+    private static func packageScripts(in cwd: String?, env: PortEnvironment) -> Set<String>? {
+        guard let cwd = cwd, let data = env.read(cwd + "/package.json"),
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return nil
+        }
+        return Set(((json["scripts"] as? [String: Any]) ?? [:]).keys)
+    }
+
+    /// `run <script>` con el script definido, `x`/`exec` o `npx`/`bunx` con un package.json, o el atajo
+    /// `yarn dev` / `pnpm dev` / `bun dev` / `npm start` de un script definido. `bun run agent.ts` no.
+    private static func runsProjectScript(_ name: String, args: [String], cwd: String?, env: PortEnvironment) -> Bool {
+        let words = args.filter { !$0.hasPrefix("-") }
+        let hasPackage = env.exists((cwd ?? "") + "/package.json")
+        if ["npx", "pnpx", "bunx"].contains(name) {
+            return hasPackage
+        }
+        guard let sub = words.first else {
+            return false
+        }
+        if sub == "x" || sub == "exec" {
+            return hasPackage
+        }
+        let scripts = packageScripts(in: cwd, env: env) ?? []
+        if sub == "run" || sub == "run-script" {
+            return words.dropFirst().first.map(scripts.contains) ?? false
+        }
+        return scripts.contains(sub)
+    }
 
     /// Nombre del runner si el proceso es uno: por su argv[0] o por el script que corre un intérprete
     /// (`node …/npm-cli.js`, `python3 …/bin/bench`).
-    static func wrapperRunner(_ process: PortProcess) -> String? {
+    static func wrapperRunner(_ process: PortProcess, env: PortEnvironment) -> String? {
         guard let first = process.argv.first else {
             return nil
         }
-        func stem(_ path: String) -> String {
-            var name = ((path as NSString).lastPathComponent as NSString).deletingPathExtension.lowercased()
-            if name.hasSuffix("-cli") {
-                name = String(name.dropLast(4))
-            }
-            return name
-        }
         let head = stem(first.hasPrefix("-") ? String(first.dropFirst()) : first)
+        var name: String
+        var args: [String]
         if wrapperRunners.contains(head) {
-            return head
+            name = head
+            args = Array(process.argv.dropFirst())
+        } else {
+            let interpreter = head.hasPrefix("python") ? "python" : head
+            guard scriptInterpreters.contains(interpreter),
+                  let index = process.argv.indices.dropFirst().first(where: { !process.argv[$0].hasPrefix("-") }) else {
+                return nil
+            }
+            name = stem(process.argv[index])
+            args = Array(process.argv[(index + 1)...])
+            guard wrapperRunners.contains(name) else {
+                return nil
+            }
         }
-        let interpreter = head.hasPrefix("python") ? "python" : head
-        guard scriptInterpreters.contains(interpreter),
-              let script = process.argv.dropFirst().first(where: { !$0.hasPrefix("-") }) else {
+        if packageRunners.contains(name), !runsProjectScript(name, args: args, cwd: process.cwd, env: env) {
             return nil
         }
-        let name = stem(script)
-        return wrapperRunners.contains(name) ? name : nil
+        return name
     }
 
     /// El `sh -c vite` que un runner interpone entre él y su hijo.
-    static func isRunnerShell(_ process: PortProcess, parent: PortProcess?) -> Bool {
-        guard let parent = parent, wrapperRunner(parent) != nil, process.argv.contains("-c") else {
+    static func isRunnerShell(_ process: PortProcess, parent: PortProcess?, env: PortEnvironment) -> Bool {
+        guard let parent = parent, wrapperRunner(parent, env: env) != nil, process.argv.contains("-c") else {
             return false
         }
         return names(of: process).contains { shells.contains($0.lowercased()) }
@@ -267,11 +312,11 @@ enum PortModel {
 
     /// Sube solo por envoltorios conocidos (runners y su `sh -c`); cualquier otro padre, sea un IDE, un
     /// agente, un script o launchd, detiene la subida y deja como launcher al último envoltorio.
-    static func launcher(of listener: PortProcess, byPid: [Int32: PortProcess]) -> PortProcess {
+    static func launcher(of listener: PortProcess, byPid: [Int32: PortProcess], env: PortEnvironment) -> PortProcess {
         var current = listener
         var visited = Set<Int32>([listener.identity.pid])
         while let parent = byPid[current.ppid], current.ppid > 1, !visited.contains(parent.identity.pid),
-              wrapperRunner(parent) != nil || isRunnerShell(parent, parent: byPid[parent.ppid]) {
+              wrapperRunner(parent, env: env) != nil || isRunnerShell(parent, parent: byPid[parent.ppid], env: env) {
             visited.insert(parent.identity.pid)
             current = parent
         }
@@ -455,7 +500,7 @@ enum PortModel {
         byPid: [Int32: PortProcess],
         env: PortEnvironment
     ) -> PortRow {
-        let launcher = container == nil ? launcher(of: process, byPid: byPid) : process
+        let launcher = container == nil ? launcher(of: process, byPid: byPid, env: env) : process
         var project = container == nil
             ? (self.project(cwd: launcher.cwd, env: env) ?? self.project(cwd: process.cwd, env: env))
             : nil
