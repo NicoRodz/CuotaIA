@@ -1,0 +1,8 @@
+{
+  "framework": "Rails",
+  "kind": "http",
+  "server": "Puma 6.4.0",
+  "status": 200,
+  "statusText": "OK",
+  "title": "Ruby on Rails"
+}

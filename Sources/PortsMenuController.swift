@@ -9,6 +9,7 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
     private let scanQueue = DispatchQueue(label: "cuotaia.ports.scan", qos: .utility)
     private var spec = PortMenuSpec(entries: [], devCount: 0, alert: false)
     private var env = PortEnvironment.live()
+    private let probeCache = ProbeCache()
     private var timer: Timer?
     private var isScanning = false
     private var menuIsOpen = false
@@ -37,17 +38,27 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
         }
         isScanning = true
         scanQueue.async { [weak self] in
+            guard let self = self else { return }
             let environment = PortEnvironment.live()
             let rows = (try? LivePortSource().snapshot()).map {
                 PortModel.rows(snapshot: $0, containers: [], env: environment)
             } ?? []
-            let spec = PortMenuBuilder.build(rows: rows, env: environment)
-            DispatchQueue.main.async {
-                guard let self = self else { return }
+            // Se pinta primero con lo ya sondeado y luego con lo que traiga la sonda.
+            let cached = PortProbe.cached(rows, cache: self.probeCache)
+            self.publish(PortMenuBuilder.build(rows: rows, probes: cached, env: environment), environment, done: false)
+            let probes = PortProbe.probeAll(rows, cache: self.probeCache)
+            self.publish(PortMenuBuilder.build(rows: rows, probes: probes, env: environment), environment, done: true)
+        }
+    }
+
+    private func publish(_ spec: PortMenuSpec, _ environment: PortEnvironment, done: Bool) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if done {
                 self.isScanning = false
-                self.env = environment
-                self.apply(spec)
             }
+            self.env = environment
+            self.apply(spec)
         }
     }
 
@@ -251,6 +262,14 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
             result.append(
                 NSAttributedString(
                     string: " " + dim,
+                    attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor]
+                )
+            )
+        }
+        if let quote = label.quote {
+            result.append(
+                NSAttributedString(
+                    string: " «\(PortFormat.truncate(quote, to: 40))»",
                     attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor]
                 )
             )

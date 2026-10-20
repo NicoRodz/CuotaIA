@@ -14,6 +14,8 @@ struct PortRowLabel: Equatable {
     var port: String
     var text: String
     var dim: String?
+    /// Título HTML que devolvió la sonda, entre «».
+    var quote: String?
     var badges: [String]
 }
 
@@ -49,11 +51,43 @@ enum PortMenuBuilder {
         return row.category == .service && row.ports.count == 1 && databasePorts.contains(row.primaryPort)
     }
 
-    static func url(for row: PortRow) -> String {
-        "http://localhost:\(row.primaryPort)"
+    static func url(for row: PortRow, probe: ProbeResult? = nil) -> String {
+        "\(probe?.scheme ?? "http")://localhost:\(row.primaryPort)"
     }
 
-    static func build(rows: [PortRow], env: PortEnvironment) -> PortMenuSpec {
+    /// Las líneas de «qué contiene»; sin sonda no se inventa nada.
+    static func probeLines(_ probe: ProbeResult?) -> [PortMenuEntry] {
+        guard let probe = probe else {
+            return []
+        }
+        switch probe.kind {
+        case .skipped:
+            return [.info("Sonda: no se sondea (base de datos por nombre)", mono: false)]
+        case .unreachable:
+            return [.info("Sonda: sin respuesta en loopback", mono: false)]
+        case .silent:
+            return [.info("Sonda: conectó pero no respondió a GET /", mono: false)]
+        case .unknown:
+            return [.info("Sonda: respuesta que no es HTTP ni un banner conocido", mono: false)]
+        case .banner:
+            return [.info("Banner: " + (probe.banner ?? "?"), mono: false)]
+        case .tls:
+            return [.info("Protocolo: https (el puerto habló TLS)", mono: false)]
+        case .http:
+            var lines: [PortMenuEntry] = []
+            if let title = probe.title {
+                lines.append(.info("Título: " + PortFormat.truncate(title, to: 80), mono: false))
+            }
+            let status = probe.status.map { "\($0)" + (probe.statusText.map { " " + $0 } ?? "") } ?? "?"
+            lines.append(.info("HTTP: \(status) · Server: \(probe.server ?? "sin cabecera")", mono: false))
+            if let framework = probe.framework {
+                lines.append(.info("Framework: " + framework, mono: false))
+            }
+            return lines
+        }
+    }
+
+    static func build(rows: [PortRow], probes: [String: ProbeResult] = [:], env: PortEnvironment) -> PortMenuSpec {
         var entries: [PortMenuEntry] = []
         let dev = rows.filter { $0.category == .dev }
         let services = rows.filter { $0.category == .service }
@@ -62,7 +96,7 @@ enum PortMenuBuilder {
 
         if !dev.isEmpty {
             entries.append(.header("Proyectos"))
-            entries.append(contentsOf: dev.map { entry(for: $0, env: env) })
+            entries.append(contentsOf: dev.map { entry(for: $0, probe: probes[$0.id], env: env) })
         }
         if !services.isEmpty {
             if !entries.isEmpty {
@@ -70,7 +104,7 @@ enum PortMenuBuilder {
             }
             let hasDocker = services.contains { $0.container != nil }
             entries.append(.header(hasDocker ? "Servicios · Docker" : "Servicios"))
-            entries.append(contentsOf: services.map { entry(for: $0, env: env) })
+            entries.append(contentsOf: services.map { entry(for: $0, probe: probes[$0.id], env: env) })
         }
         if !apps.isEmpty || !system.isEmpty {
             if !entries.isEmpty {
@@ -81,7 +115,7 @@ enum PortMenuBuilder {
                     .group(
                         title: "Apps",
                         detail: count(apps),
-                        children: apps.map { entry(for: $0, env: env) }
+                        children: apps.map { entry(for: $0, probe: probes[$0.id], env: env) }
                     )
                 )
             }
@@ -90,7 +124,7 @@ enum PortMenuBuilder {
                     .group(
                         title: "Sistema",
                         detail: count(system),
-                        children: system.map { entry(for: $0, env: env) }
+                        children: system.map { entry(for: $0, probe: probes[$0.id], env: env) }
                     )
                 )
             }
@@ -113,7 +147,7 @@ enum PortMenuBuilder {
         return "\(ports) \(ports == 1 ? "puerto" : "puertos")"
     }
 
-    static func label(for row: PortRow) -> PortRowLabel {
+    static func label(for row: PortRow, probe: ProbeResult? = nil) -> PortRowLabel {
         var text: String
         var dim: String?
         if let container = row.container {
@@ -129,8 +163,8 @@ enum PortMenuBuilder {
             dim = "(brew)"
         } else if row.category == .dev {
             text = row.project?.name ?? row.processName
-            if row.project != nil, row.processName != text {
-                dim = "· " + row.processName
+            if row.project != nil {
+                dim = "· " + (probe?.framework ?? row.processName)
             }
         } else {
             text = row.processName
@@ -150,18 +184,25 @@ enum PortMenuBuilder {
             port: String(row.primaryPort),
             text: text,
             dim: dim,
+            quote: probe?.title,
             badges: badges
         )
     }
 
-    static func entry(for row: PortRow, env: PortEnvironment) -> PortMenuEntry {
-        let label = label(for: row)
-        return .row(label, children: details(for: row, label: label, env: env))
+    static func entry(for row: PortRow, probe: ProbeResult?, env: PortEnvironment) -> PortMenuEntry {
+        let label = label(for: row, probe: probe)
+        return .row(label, children: details(for: row, label: label, probe: probe, env: env))
     }
 
     /// Submenú de solo lectura: datos deshabilitados y las acciones que no cambian nada.
-    static func details(for row: PortRow, label: PortRowLabel, env: PortEnvironment) -> [PortMenuEntry] {
+    static func details(
+        for row: PortRow,
+        label: PortRowLabel,
+        probe: ProbeResult?,
+        env: PortEnvironment
+    ) -> [PortMenuEntry] {
         var items: [PortMenuEntry] = [.title(label), .separator]
+        items.append(contentsOf: probeLines(probe))
 
         if let container = row.container {
             items.append(.info("contenedor: \(container.name) · imagen \(container.image)", mono: false))
@@ -186,10 +227,11 @@ enum PortMenuBuilder {
 
         var actions: [PortMenuEntry] = []
         if row.category != .system {
-            if isDatabase(row) {
+            // Sin sonda se ofrece Abrir; con sonda, solo si el puerto habla web.
+            if isDatabase(row) || !(probe?.speaksWeb ?? true) {
                 actions.append(.action(title: "Copiar dirección", hint: nil, .copy("localhost:\(row.primaryPort)")))
             } else {
-                let url = self.url(for: row)
+                let url = self.url(for: row, probe: probe)
                 actions.append(.action(title: "Abrir", hint: url, .openURL(url)))
                 actions.append(.action(title: "Copiar URL", hint: nil, .copy(url)))
             }
@@ -226,6 +268,9 @@ enum PortMenuBuilder {
         var parts = [label.running ? "●" : "○", label.port.padding(toLength: 5, withPad: " ", startingAt: 0), label.text]
         if let dim = label.dim {
             parts.append(dim)
+        }
+        if let quote = label.quote {
+            parts.append("«\(PortFormat.truncate(quote, to: 40))»")
         }
         parts.append(contentsOf: label.badges.map { "[\($0)]" })
         return parts.joined(separator: " ")

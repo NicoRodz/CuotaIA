@@ -17,6 +17,8 @@ enum PortsCLI {
             app.setActivationPolicy(.accessory)
             print(PortsMenuController().menuOutline(wait: 2))
             return 0
+        case "--ports-probe":
+            return probe(Array(args.dropFirst()))
         case "--ports-selftest":
             return PortSelfTest.run(directory: args.count > 1 ? args[1] : fixturesDirectory())
         default:
@@ -76,6 +78,30 @@ enum PortsCLI {
         return 0
     }
 
+    /// Sonda en vivo un puerto; si es de una DB por nombre, dice que no se sondea en vez de hablarle.
+    private static func probe(_ args: [String]) -> Int32 {
+        guard let text = args.first, let port = UInt16(text) else {
+            fputs("uso: --ports-probe <puerto>\n", stderr)
+            return 2
+        }
+        let env = PortEnvironment.live()
+        let rows = (try? LivePortSource().snapshot()).map {
+            PortModel.rows(snapshot: $0, containers: [], env: env)
+        } ?? []
+        let result: ProbeResult
+        if let row = rows.first(where: { $0.ports.contains(port) }) {
+            result = PortProbe.probe(row: row)
+            print("fila: \(PortMenuBuilder.plain(PortMenuBuilder.label(for: row)))")
+        } else {
+            result = PortProbe.probe(host: "127.0.0.1", port: port)
+            print("fila: nada escucha en :\(port) según el escáner; se sondea de todos modos")
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        print(String(decoding: (try? encoder.encode(result)) ?? Data(), as: UTF8.self))
+        return result.kind == .unreachable ? 1 : 0
+    }
+
     /// Dibuja el menú como texto desde un fixture JSON, o desde la máquina real con `--live`.
     private static func render(_ args: [String]) -> Int32 {
         do {
@@ -92,7 +118,8 @@ enum PortsCLI {
                 fputs("uso: --ports-render <fixture.json> | --live\n", stderr)
                 return 2
             }
-            print(PortMenuBuilder.text(of: PortMenuBuilder.build(rows: rows, env: env)))
+            let probes = args.contains("--probe") ? PortProbe.probeAll(rows, cache: ProbeCache()) : [:]
+            print(PortMenuBuilder.text(of: PortMenuBuilder.build(rows: rows, probes: probes, env: env)))
             return 0
         } catch {
             fputs("render error: \(error)\n", stderr)

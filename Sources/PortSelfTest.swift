@@ -59,6 +59,8 @@ enum PortSelfTest {
         envFilter()
         formats()
         fixtures(directory: directory)
+        probeFixtures(directory: directory + "/probe")
+        probeInMenu(directory: directory)
         print("selftest: \(passed) ok, \(failed) fallas")
         return failed == 0 ? 0 : 1
     }
@@ -106,6 +108,59 @@ enum PortSelfTest {
         check("uptime segundos", PortFormat.uptime(35) == "35 s")
         check("loopback", PortModel.isLoopback("127.0.0.1") && PortModel.isLoopback("::1"))
         check("lan", !PortModel.isLoopback("0.0.0.0") && !PortModel.isLoopback("::") && !PortModel.isLoopback("192.168.1.5"))
+    }
+
+    /// `probe/<caso>.http` es la respuesta cruda; `<caso>.expected.json`, lo que `ProbeParser` debe sacar.
+    private static func probeFixtures(directory: String) {
+        let url = URL(fileURLWithPath: directory)
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [])
+            .filter { $0.hasSuffix(".http") }
+            .sorted()
+        check("fixtures de sonda en \(directory)", !names.isEmpty)
+        for name in names {
+            let base = String(name.dropLast(".http".count))
+            do {
+                let raw = try Data(contentsOf: url.appendingPathComponent(name))
+                let expected = try JSONDecoder().decode(
+                    ProbeResult.self,
+                    from: Data(contentsOf: url.appendingPathComponent(base + ".expected.json"))
+                )
+                let got = ProbeParser.parse(raw)
+                check("sonda \(base)", got == expected, "\n--- obtuvo\n\(encode(got))\n--- esperaba\n\(encode(expected))")
+            } catch {
+                check("sonda \(base)", false, "\(error)")
+            }
+        }
+    }
+
+    /// Lo que la sonda cambia en el menú: título, framework, esquema y qué se ofrece abrir.
+    private static func probeInMenu(directory: String) {
+        let base = URL(fileURLWithPath: directory)
+        guard let web = try? PortFixture.load(base.appendingPathComponent("npm-worker.json")),
+              let kinds = try? PortFixture.load(base.appendingPathComponent("orphan-and-kinds.json")) else {
+            check("fixtures para la sonda en el menú", false)
+            return
+        }
+        let webEnv = PortEnvironment(fixture: web)
+        let webRows = PortModel.rows(snapshot: web.snapshot, containers: [], env: webEnv)
+        func text(_ result: ProbeResult) -> String {
+            PortMenuBuilder.text(of: PortMenuBuilder.build(rows: webRows, probes: [webRows[0].id: result], env: webEnv))
+        }
+        let vite = text(ProbeResult(kind: .http, status: 200, statusText: "OK", title: "CuotaIA web", framework: "Vite"))
+        check("menú con sonda http: título y framework", vite.contains("app · Vite ×2 «CuotaIA web»") && vite.contains("Framework: Vite"), vite)
+        check("menú con sonda http: Abrir http", vite.contains("> Abrir  http://localhost:5173"))
+        let tls = text(ProbeResult(kind: .tls))
+        check("menú con sonda tls: Abrir https", tls.contains("> Abrir  https://localhost:5173"), tls)
+        let ssh = text(ProbeResult(kind: .banner, banner: "SSH-2.0-OpenSSH_9.8"))
+        check("menú con banner: sin Abrir, con Copiar dirección", !ssh.contains("Abrir") && ssh.contains("Copiar dirección") && ssh.contains("Banner: SSH-2.0"), ssh)
+        let silent = text(ProbeResult(kind: .silent))
+        check("menú con sonda muda: sin Abrir", !silent.contains("Abrir"), silent)
+
+        let kindRows = PortModel.rows(snapshot: kinds.snapshot, containers: [], env: PortEnvironment(fixture: kinds))
+        let postgres = kindRows.first { $0.brewFormula != nil }
+        check("la DB por nombre no se sondea", postgres.map { PortProbe.probe(row: $0).kind == .skipped } ?? false)
+        let helper = kindRows.first { $0.category == .app }
+        check("Apps no entran a la sonda", helper.map { !PortProbe.shouldProbe($0) } ?? false)
     }
 
     private static func fixtures(directory: String) {

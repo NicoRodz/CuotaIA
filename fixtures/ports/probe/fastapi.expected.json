@@ -1,0 +1,7 @@
+{
+  "framework": "FastAPI",
+  "kind": "http",
+  "server": "uvicorn",
+  "status": 404,
+  "statusText": "Not Found"
+}

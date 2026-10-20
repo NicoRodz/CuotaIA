@@ -1,0 +1,8 @@
+{
+  "framework": "Django",
+  "kind": "http",
+  "server": "WSGIServer/0.2 CPython/3.12.1",
+  "status": 200,
+  "statusText": "OK",
+  "title": "Django: the Web framework for perfectionists"
+}
