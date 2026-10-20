@@ -18,6 +18,8 @@ struct PortFixture: Codable {
     var now: TimeInterval
     /// Rutas que "existen" para la búsqueda de marcadores de proyecto y plists de brew.
     var existingPaths: [String]
+    /// Contenido de archivos que la lógica lee (el `package.json` de un runner), por ruta.
+    var files: [String: String]?
     var containers: [DockerContainer]
     var snapshot: PortSnapshot
 
@@ -40,24 +42,28 @@ struct PortEnvironment {
     var home: String
     var now: TimeInterval
     var exists: (String) -> Bool
+    var read: (String) -> Data? = { _ in nil }
 
     static func live() -> PortEnvironment {
         PortEnvironment(
             home: FileManager.default.homeDirectoryForCurrentUser.path,
             now: Date().timeIntervalSince1970,
-            exists: { FileManager.default.fileExists(atPath: $0) }
+            exists: { FileManager.default.fileExists(atPath: $0) },
+            read: { FileManager.default.contents(atPath: $0) }
         )
     }
 
-    init(home: String, now: TimeInterval, exists: @escaping (String) -> Bool) {
+    init(home: String, now: TimeInterval, exists: @escaping (String) -> Bool, read: @escaping (String) -> Data? = { _ in nil }) {
         self.home = home
         self.now = now
         self.exists = exists
+        self.read = read
     }
 
     init(fixture: PortFixture) {
         let paths = Set(fixture.existingPaths)
-        self.init(home: fixture.home, now: fixture.now, exists: { paths.contains($0) })
+        let files = fixture.files ?? [:]
+        self.init(home: fixture.home, now: fixture.now, exists: { paths.contains($0) }, read: { files[$0].map { Data($0.utf8) } })
     }
 }
 

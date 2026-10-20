@@ -3,6 +3,9 @@
   "existingPaths": [
     "/Users/t/dev/app/package.json"
   ],
+  "files": {
+    "/Users/t/dev/app/package.json": "{\"scripts\": {\"dev\": \"vite\"}}"
+  },
   "home": "/Users/t",
   "now": 1800000000,
   "snapshot": {

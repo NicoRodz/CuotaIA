@@ -74,7 +74,7 @@ extension PortSelfTest {
         let killDirectory = directory + "/kill"
         let names = ((try? FileManager.default.contentsOfDirectory(atPath: killDirectory)) ?? [])
             .filter { $0.hasSuffix(".json") }.sorted()
-        check("fixtures de kill en \(killDirectory)", names.count >= 12)
+        check("fixtures de kill en \(killDirectory)", names.count >= 14)
         for name in names {
             let label = String(name.dropLast(".json".count))
             do {
@@ -135,7 +135,8 @@ extension PortSelfTest {
         let cases: [(String, UInt16, Int32)] = [
             ("ide-vite-ide-leads-group", 47021, 800), ("ide-vite-npm-leads-group", 47022, 800),
             ("agent-aider-python-shebang", 47023, 320), ("agent-node-shebang", 47024, 320),
-            ("agent-claude-listens", 47025, 300), ("app-launched-leads-group", 47026, 200)
+            ("agent-claude-listens", 47025, 300), ("app-launched-leads-group", 47026, 200),
+            ("agent-bun-run", 47041, 320), ("bun-run-defined-script", 47041, 300)
         ]
         for (name, port, expected) in cases {
             guard let spec = try? JSONDecoder().decode(KillFixture.self, from: Data(contentsOf: URL(fileURLWithPath: directory + "/" + name + ".json"))),
