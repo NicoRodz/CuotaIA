@@ -72,6 +72,8 @@ final class PortActionRunner {
     private let gate = NSLock()
     private var pending: [String: [(@escaping () -> Void) -> Void]] = [:]
     private var latest: [String: ProcIdentity] = [:]
+    /// Instancia reemplazada por una acción → la que la sustituyó.
+    private var replaced: [ProcIdentity: ProcIdentity] = [:]
 
     /// Hay una acción en curso sobre este proyecto: la siguiente se encola y espera su turno.
     func isBusy(_ key: String) -> Bool {
@@ -106,12 +108,19 @@ final class PortActionRunner {
         }
     }
 
-    /// Si una acción previa de este proyecto lanzó una instancia, esa es el blanco, no la fila del escaneo viejo.
+    /// La fila de un escaneo viejo se redirige a la instancia nueva solo si es justo la que una acción previa
+    /// reemplazó (mismo pid y hora de inicio) o si su dueño ya murió. Cualquier otra fila, por ejemplo otra
+    /// instancia del mismo proyecto en otro puerto, se queda como está.
     private func target(_ row: PortRow, key: String, table: ProcessTable) -> PortRow {
         gate.lock()
-        let identity = latest[key]
+        let successor = row.identities.compactMap { replaced[$0] }.first
+        let newest = latest[key]
         gate.unlock()
-        guard let identity = identity, let process = table.process(pid: identity.pid), process.identity == identity else {
+        func alive(_ identity: ProcIdentity) -> PortProcess? {
+            table.process(pid: identity.pid).flatMap { $0.identity == identity ? $0 : nil }
+        }
+        let ownersGone = row.identities.allSatisfy { alive($0) == nil }
+        guard let identity = successor ?? (ownersGone ? newest : nil), let process = alive(identity) else {
             return row
         }
         return PortRow.synthetic(process: process, ports: row.ports, addresses: row.addresses)
@@ -130,7 +139,8 @@ final class PortActionRunner {
     ) {
         enqueue(key) { [self] done in
             control.async { [self] in
-                let plan = PortKill.plan(row: target(row, key: key, table: table), table: table, managed: managed())
+                let chosen = target(row, key: key, table: table)
+                let plan = PortKill.plan(row: chosen, table: table, managed: managed())
                 if plan.mode == .refused, !plan.gone {
                     completion(.refused(plan.reason))
                     done()
@@ -157,6 +167,9 @@ final class PortActionRunner {
                             adopt(record.id, launched.identity)
                             gate.lock()
                             latest[key] = launched.identity
+                            for identity in chosen.identities {
+                                replaced[identity] = launched.identity
+                            }
                             gate.unlock()
                             completion(.restarted(launched))
                         } catch {
