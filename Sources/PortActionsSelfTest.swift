@@ -115,6 +115,7 @@ extension PortSelfTest {
         editing(base)
         wrapper(base)
         supervising(base)
+        concurrentRegistry(base)
     }
 
     private static func npmWorker(_ base: URL) -> (PortFixture, PortRow)? {
@@ -685,5 +686,41 @@ extension PortSelfTest {
         optIn.autoRestart = true
         check("menú: el opt-in por proyecto se ve y se alterna", menu(nil).contains("> Auto-relanzar si cae  desactivado")
               && menu(nil, record: optIn).contains("> Auto-relanzar si cae  activado · solo si lo lanzó la app"))
+    }
+}
+
+extension PortSelfTest {
+    /// Dos procesos (la app y `prun`) escriben el mismo proyectos.json: ninguno pisa al otro.
+    static func concurrentRegistry(_ base: URL) {
+        guard let fixture = try? PortFixture.load(base.appendingPathComponent("npm-worker.json")) else { return }
+        let env = PortEnvironment(fixture: fixture)
+        let rows = PortModel.rows(snapshot: fixture.snapshot, containers: [], env: env)
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ports-concurrent-\(getpid())")
+        try? FileManager.default.removeItem(at: dir)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("proyectos.json")
+        let app = PortRegistry(url: file)
+        app.observe(rows: rows)
+        let prun = PortRegistry(url: file)
+        let wrapped = prun.register(
+            PinRequest(name: "api", cwd: "/Users/t/dev/api", commandLine: "node server.js", ports: [], env: ["PORT": "4000"]), source: .wrapper
+        )
+        prun.register(
+            PinRequest(name: "app", cwd: "/Users/t/dev/app", commandLine: "npm run dev", ports: [5173], env: ["NODE_ENV": "development"]), source: .wrapper
+        )
+        app.observe(rows: rows)
+        app.pin(rows[0].pinRequest!)
+        let onDisk = PortRegistry(url: file).records
+        check("registro: lo que escribió prun sobrevive a la escritura de la app", onDisk.contains { $0.id == wrapped.id }
+              && onDisk.count == 2, "\(onDisk.map { $0.name + ":" + $0.commandLine })")
+        let upgraded = onDisk.first { $0.commandLine == "npm run dev" }
+        check("registro: el wrapper sobre un inferido de la app queda wrapper y fijado por la app", upgraded?.source == .wrapper && upgraded?.pinned == true
+              && upgraded?.env == ["NODE_ENV": "development"], "\(String(describing: upgraded))")
+        check("registro: la app también ve en memoria lo que escribió prun", app.records.contains { $0.id == wrapped.id })
+        prun.register(PinRequest(name: "web", cwd: "/Users/t/dev/web", commandLine: "vite", ports: [], env: [:]), source: .wrapper)
+        app.unpin(id: upgraded!.id)
+        let final = PortRegistry(url: file).records
+        check("registro: tres escritores alternados conservan los tres proyectos y el desfijado",
+              final.count == 3 && final.first { $0.id == upgraded!.id }?.pinned == false, "\(final.map { $0.name })")
     }
 }
