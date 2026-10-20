@@ -277,7 +277,7 @@ enum PortMenuBuilder {
             items.append(.info("huérfano: su terminal ya no existe (ppid 1, sin tty)", mono: false))
         }
         if !row.commandLine.isEmpty {
-            items.append(.info("cmd: " + PortFormat.truncate(row.commandLine, to: 110), mono: true))
+            items.append(.info("cmd: " + PortFormat.truncate(PortRedaction.redact(row.commandLine), to: 110), mono: true))
         }
         if let cwd = row.cwd, cwd != "/" {
             items.append(.info("cwd: " + PortFormat.shortPath(cwd, home: env.home), mono: true))
@@ -349,12 +349,12 @@ enum PortMenuBuilder {
             actions.append(.action(title: "Forzar (SIGKILL)", hint: "sigue abierto tras 5 s", .forceKill(ref)))
         }
         if foreignTerminal, !row.commandLine.isEmpty {
-            actions.append(.action(title: "Copiar comando", hint: nil, .copy(row.commandLine)))
-            if row.pinRequest != nil {
+            actions.append(.action(title: "Copiar comando", hint: nil, .copy(PortRedaction.redact(row.commandLine))))
+            if row.pinRequest != nil, !PortRedaction.hasMarker(row.commandLine) {
                 actions.append(.action(title: "Relanzar en segundo plano", hint: "pide confirmación", .relaunchBackground(ref)))
             }
         }
-        if let record = managedRecord {
+        if let record = managedRecord, !PortRedaction.hasMarker(record.commandLine) {
             actions.append(.action(title: "Reiniciar", hint: hint, .restart(ref, record.id)))
             actions.append(.action(title: "Ver log", hint: nil, .viewLog(PortLogs.path(for: record, directory: PortLogs.directory(home: env.home)))))
         }
@@ -400,11 +400,15 @@ enum PortMenuBuilder {
             items.append(.info("La carpeta ya no existe", mono: false))
         }
         items += [
-            .info("cmd: " + PortFormat.truncate(record.commandLine, to: 110), mono: true),
+            .info("cmd: " + PortFormat.truncate(PortRedaction.redact(record.commandLine), to: 110), mono: true),
             .info("cwd: " + PortFormat.shortPath(record.cwd, home: env.home), mono: true),
             .separator
         ]
-        if folderExists {
+        let launchable = folderExists && !PortRedaction.hasMarker(record.commandLine)
+        if PortRedaction.hasMarker(record.commandLine) {
+            items.insert(.info("El comando se guardó sin su secreto (***): edítalo para poder lanzarlo", mono: false), at: 3)
+        }
+        if launchable {
             items.append(.action(title: "Lanzar", hint: record.shellMode == .interactive ? "zsh -il" : "zsh -l", .launch(record.id)))
         }
         if record.lastLaunch != nil {

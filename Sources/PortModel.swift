@@ -142,7 +142,7 @@ enum PortCommandNormalizer {
         } else if first.hasPrefix("-") {
             first.removeFirst()
         }
-        return ([first] + rest).map(quote).joined(separator: " ")
+        return PortRedaction.redact(([first] + rest).map(quote).joined(separator: " "))
     }
 
     private static func baseName(_ path: String) -> String {

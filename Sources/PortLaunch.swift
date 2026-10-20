@@ -58,7 +58,7 @@ enum PortLauncher {
 
     /// Primera línea que la app escribe en el log de cada lanzamiento.
     static func logHeader(for record: ProjectRecord, date: Date = Date()) -> String {
-        "--- CuotaIA lanzó \(record.commandLine) en \(record.cwd) · \(date)\n"
+        "--- CuotaIA lanzó \(PortRedaction.redact(record.commandLine)) en \(record.cwd) · \(date)\n"
     }
 
     /// `zsh -l -c 'cd <cwd> && exec <comando>'`, o `-il` si el registro pide el shell interactivo.
@@ -82,6 +82,9 @@ enum PortLauncher {
         logsDirectory: String,
         baseEnvironment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> Launched {
+        guard !PortRedaction.hasMarker(record.commandLine) else {
+            throw LaunchError(description: "el comando se guardó sin su secreto (***): edítalo para poder lanzarlo")
+        }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: record.cwd, isDirectory: &isDirectory), isDirectory.boolValue else {
             throw LaunchError(description: "la carpeta \(record.cwd) ya no existe")
