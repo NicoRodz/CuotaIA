@@ -117,6 +117,7 @@ extension PortSelfTest {
         supervising(base)
         concurrentRegistry(base)
         redaction(base)
+        responsiveness(base)
     }
 
     private static func npmWorker(_ base: URL) -> (PortFixture, PortRow)? {
@@ -797,5 +798,48 @@ extension PortSelfTest {
         let redacted = PortMenuBuilder.text(of: PortMenuBuilder.build(rows: [], records: [typed], env: PortEnvironment(home: "/Users/t", now: 1_800_000_000, exists: { _ in true }), context: PortActionContext(myUID: 501)))
         check("redacción: un comando guardado sin su secreto no ofrece Lanzar y manda a editarlo",
               !redacted.contains("> Lanzar") && redacted.contains("se guardó sin su secreto") && redacted.contains("> Editar comando…"), redacted)
+    }
+}
+
+extension PortSelfTest {
+    /// Mientras un lanzamiento espera su puerto (hasta 20 s), Forzar responde al tiro.
+    static func responsiveness(_ base: URL) {
+        guard let fixture = try? PortFixture.load(base.appendingPathComponent("npm-worker.json")),
+              let row = PortModel.rows(snapshot: fixture.snapshot, containers: [], env: PortEnvironment(fixture: fixture)).first else { return }
+        let record = ProjectRecord(
+            id: UUID(), name: "slow", cwd: "/Users/t/dev/slow", commandLine: "npm run dev", shellMode: .login, env: [:],
+            expectedPorts: [3000], openURL: nil, source: .pinned, pinned: true, lastSeen: Date(), lastLaunch: nil, managed: nil
+        )
+        let waiting = DispatchSemaphore(value: 0)
+        let notices = NSMutableArray()
+        let runner = PortActionRunner(
+            spawn: { _, _ in PortLauncher.Launched(identity: ProcIdentity(pid: 4242, startMicros: 1), log: "/dev/null") },
+            awaitStart: { _, _ in
+                waiting.signal()
+                Thread.sleep(forTimeInterval: 1.5)
+                return .timeout
+            },
+            adopt: { _, _ in },
+            notify: { title, _, _ in notices.add(title) }
+        )
+        let launchDone = DispatchSemaphore(value: 0)
+        runner.launch(record, logsDirectory: "/tmp") { launchDone.signal() }
+        _ = waiting.wait(timeout: .now() + 2)
+
+        let table = FakeProcessTable(snapshot: fixture.snapshot)
+        table.portOpenPolls = 0
+        let plan = PortKill.plan(row: row, table: table, selfPid: 99_999, selfPgid: 99_999, myUID: 501)
+        let forced = DispatchSemaphore(value: 0)
+        let started = Date()
+        var report = SignalReport()
+        runner.forceKill(plan: plan, table: table) { signalReport, _ in
+            report = signalReport
+            forced.signal()
+        }
+        let answered = forced.wait(timeout: .now() + 3) == .success
+        let elapsed = Date().timeIntervalSince(started)
+        check("Forzar responde al tiro mientras otro lanzamiento espera su puerto", answered && elapsed < 0.6 && !report.sent.isEmpty,
+              String(format: "respondió en %.2f s", elapsed))
+        check("el aviso del lanzamiento lento llega después, con su espera completa", launchDone.wait(timeout: .now() + 3) == .success && notices.contains("slow no arrancó"), "\(notices)")
     }
 }

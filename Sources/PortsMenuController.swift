@@ -16,7 +16,11 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
     private var timer: Timer?
     private var isScanning = false
     private var menuIsOpen = false
-    private let actionQueue = DispatchQueue(label: "cuotaia.ports.actions", qos: .userInitiated)
+    private lazy var runner = PortActionRunner(
+        adopt: { [registry] id, identity in registry.markLaunched(id: id, identity: identity) },
+        notify: { Notifier.shared.notify(title: $0, body: $1, logPath: $2) }
+    )
+    private var actionQueue: DispatchQueue { runner.control }
     /// Filas con SIGTERM enviado y puerto aún abierto a los 5 s; ofrecen Forzar con el mismo plan.
     private var stubborn: [String: KillPlan] = [:]
     private var keepAlive = Set<String>()
@@ -460,30 +464,8 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
         }
         let logs = PortLogs.directory(home: env.home)
         supervisor.reset(recordId)
-        actionQueue.async { [weak self] in
-            self?.start(record, logsDirectory: logs)
+        runner.launch(record, logsDirectory: logs) { [weak self] in
             DispatchQueue.main.async { self?.refresh() }
-        }
-    }
-
-    /// Spawn, adopción y espera del puerto; el aviso de fallo lleva la acción «Ver log».
-    private func start(_ record: ProjectRecord, logsDirectory: String) {
-        do {
-            let launched = try PortLauncher.spawn(record: record, logsDirectory: logsDirectory)
-            registry.markLaunched(id: record.id, identity: launched.identity)
-            let outcome = PortLauncher.awaitStart(launched, expectedPorts: record.expectedPorts)
-            switch outcome {
-            case .listening, .alive:
-                break
-            case .exited, .timeout:
-                Notifier.shared.notify(
-                    title: "\(record.name) no arrancó",
-                    body: PortLauncher.describe(outcome, record: record),
-                    logPath: launched.log
-                )
-            }
-        } catch {
-            Notifier.shared.notify(title: "No se pudo lanzar \(record.name)", body: "\(error)")
         }
     }
 
@@ -537,13 +519,7 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
             case .restarted(let launched):
                 self?.registry.markLaunched(id: record.id, identity: launched.identity)
                 DispatchQueue.main.async { self?.supervisor.reset(record.id) }
-                let outcome = PortLauncher.awaitStart(launched, expectedPorts: record.expectedPorts)
-                if outcome == .exited || outcome == .timeout {
-                    Notifier.shared.notify(
-                        title: "\(record.name) no arrancó", body: PortLauncher.describe(outcome, record: record),
-                        logPath: launched.log
-                    )
-                }
+                self?.runner.watch(launched, record: record)
             case .stillOpen(let plan):
                 DispatchQueue.main.async { self?.stubborn[ref.id] = plan }
                 self?.tell("No cerró a los 5 s", "El puerto :\(ref.port) sigue abierto: usa Forzar (SIGKILL) y vuelve a reiniciar.")
@@ -623,13 +599,10 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
         guard let plan = stubborn[ref.id] else {
             return
         }
-        actionQueue.async { [weak self] in
-            let table = LiveProcessTable()
-            let report = PortKill.signal(SIGKILL, plan: plan, table: table)
+        runner.forceKill(plan: plan, table: LiveProcessTable()) { [weak self] report, _ in
             if !report.failed.isEmpty {
                 self?.tell("No se pudo forzar :\(ref.port)", report.failed.joined(separator: "\n"))
             }
-            _ = PortKill.waitForClose(plan: plan, table: table, timeout: 2)
             DispatchQueue.main.async {
                 self?.stubborn[ref.id] = nil
                 self?.refresh()
