@@ -44,9 +44,7 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
         scanQueue.async { [weak self] in
             guard let self = self else { return }
             let environment = PortEnvironment.live()
-            let rows = (try? LivePortSource().snapshot()).map {
-                PortModel.rows(snapshot: $0, containers: [], env: environment)
-            } ?? []
+            let rows = (try? LivePorts.rows(env: environment)) ?? []
             self.registry.observe(rows: rows)
             // Se pinta primero con lo ya sondeado y luego con lo que traiga la sonda.
             let cached = PortProbe.cached(rows, cache: self.probeCache)

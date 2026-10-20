@@ -62,6 +62,7 @@ enum PortSelfTest {
         probeFixtures(directory: directory + "/probe")
         probeInMenu(directory: directory)
         registry(directory: directory)
+        dockerParsing(directory: directory + "/docker")
         print("selftest: \(passed) ok, \(failed) fallas")
         return failed == 0 ? 0 : 1
     }
@@ -258,6 +259,27 @@ enum PortSelfTest {
         _ = PortRegistry(url: file, now: { clock.date })
         let kept = (try? FileManager.default.contentsOfDirectory(atPath: dir.path))?.filter { $0.hasPrefix("proyectos.json.ilegible") } ?? []
         check("registro: una versión más nueva no se pisa", !FileManager.default.fileExists(atPath: file.path) && kept.count == 2, "\(kept)")
+    }
+
+    /// `/containers/json` real a contenedores, por Content-Length, por chunked y con error del daemon.
+    private static func dockerParsing(directory: String) {
+        let base = URL(fileURLWithPath: directory)
+        func load(_ name: String) -> Data? {
+            try? Data(contentsOf: base.appendingPathComponent(name))
+        }
+        guard let json = load("containers.json"), let expectedData = load("containers.expected.json"),
+              let expected = try? JSONDecoder().decode([DockerContainer].self, from: expectedData) else {
+            check("fixtures de Docker en \(directory)", false)
+            return
+        }
+        let parsed = DockerPorts.parseContainers(json)
+        check("docker: parsea contenedores, puertos tcp publicados y labels de compose", parsed == expected, "\(String(describing: parsed))")
+        let plain = load("response-content-length.http").flatMap(DockerPorts.httpBody).flatMap(DockerPorts.parseContainers)
+        check("docker: respuesta con Content-Length", plain == expected)
+        let chunked = load("response-chunked.http").flatMap(DockerPorts.httpBody).flatMap(DockerPorts.parseContainers)
+        check("docker: respuesta chunked", chunked == expected)
+        check("docker: un 500 del daemon no es una lista vacía", load("response-500.http").flatMap(DockerPorts.httpBody) == nil)
+        check("docker: JSON que no es una lista se rechaza", DockerPorts.parseContainers(Data("{\"message\":\"x\"}".utf8)) == nil)
     }
 
     private static func fixtures(directory: String) {

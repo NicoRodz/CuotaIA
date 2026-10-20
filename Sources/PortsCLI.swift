@@ -26,6 +26,8 @@ enum PortsCLI {
             return probe(Array(args.dropFirst()))
         case "--ports-registry":
             return registry(Array(args.dropFirst()))
+        case "--ports-docker":
+            return docker(Array(args.dropFirst()))
         case "--ports-selftest":
             return PortSelfTest.run(directory: args.count > 1 ? args[1] : fixturesDirectory())
         default:
@@ -92,9 +94,7 @@ enum PortsCLI {
             return 2
         }
         let env = PortEnvironment.live()
-        let rows = (try? LivePortSource().snapshot()).map {
-            PortModel.rows(snapshot: $0, containers: [], env: env)
-        } ?? []
+        let rows = (try? LivePorts.rows(env: env)) ?? []
         let result: ProbeResult
         if let row = rows.first(where: { $0.ports.contains(port) }) {
             result = PortProbe.probe(row: row)
@@ -123,10 +123,9 @@ enum PortsCLI {
         let registry = PortRegistry(url: url)
         if writes {
             let env = PortEnvironment.live()
-            guard let snapshot = try? LivePortSource().snapshot() else {
+            guard let rows = try? LivePorts.rows(env: env) else {
                 return 1
             }
-            let rows = PortModel.rows(snapshot: snapshot, containers: [], env: env)
             if args.contains("--observe") {
                 registry.observe(rows: rows)
             }
@@ -161,6 +160,30 @@ enum PortsCLI {
         return 0
     }
 
+    /// Contenedores con puertos publicados, leídos del socket de Docker; `--socket` apunta a otro.
+    private static func docker(_ args: [String]) -> Int32 {
+        var override: String?
+        if let index = args.firstIndex(of: "--socket"), index + 1 < args.count {
+            override = args[index + 1]
+        }
+        guard let path = DockerPorts.socketPath(override: override) else {
+            print("docker: ningún socket en \(DockerPorts.socketCandidates.joined(separator: ", "))")
+            return 1
+        }
+        guard let containers = DockerPorts.fetch(socket: path) else {
+            print("docker: el socket \(path) no respondió /containers/json")
+            return 1
+        }
+        print("docker: \(containers.count) contenedores vía \(path)")
+        for container in containers {
+            print(
+                "\(container.id)  \(container.name)  \(container.image)  puertos=\(container.ports.map(String.init).joined(separator: ","))  " +
+                    "compose=\(container.composeProject ?? "-")/\(container.composeService ?? "-")  dir=\(container.composeWorkingDir ?? "-")"
+            )
+        }
+        return 0
+    }
+
     /// Dibuja el menú como texto desde un fixture JSON, o desde la máquina real con `--live`.
     private static func render(_ args: [String]) -> Int32 {
         do {
@@ -168,7 +191,7 @@ enum PortsCLI {
             let env: PortEnvironment
             if args.first == "--live" {
                 env = PortEnvironment.live()
-                rows = PortModel.rows(snapshot: try LivePortSource().snapshot(), containers: [], env: env)
+                rows = try LivePorts.rows(env: env)
             } else if let path = args.first {
                 let fixture = try PortFixture.load(URL(fileURLWithPath: path))
                 env = PortEnvironment(fixture: fixture)
