@@ -21,6 +21,7 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
     private var stubborn: [String: KillPlan] = [:]
     private var keepAlive = Set<String>()
     private var supervisorTimer: Timer?
+    private var rowsScannedAt = Date.distantPast
     private lazy var supervisor = PortSupervisor(
         registry: registry,
         isAlive: { LiveProcessTable().identity(pid: $0.pid) == $0 },
@@ -48,7 +49,7 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
         // El backoff va en segundos y el escaneo cada 15 s: el supervisor tiene su propio pulso.
         let pulse = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             guard let self = self else { return }
-            self.supervisor.tick(rows: self.rows)
+            self.supervisor.tick(rows: self.rows, scannedAt: self.rowsScannedAt)
             self.respec()
         }
         RunLoop.main.add(pulse, forMode: .common)
@@ -64,24 +65,26 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
         scanQueue.async { [weak self] in
             guard let self = self else { return }
             let environment = PortEnvironment.live()
+            let scannedAt = Date()
             let rows = (try? LivePorts.rows(env: environment)) ?? []
             self.registry.observe(rows: rows)
             self.refreshKeepAlive(home: environment.home)
             // Se pinta primero con lo ya sondeado y luego con lo que traiga la sonda.
             let cached = PortProbe.cached(rows, cache: self.probeCache)
-            self.publish(rows, cached, environment, done: false)
+            self.publish(rows, cached, environment, scannedAt: scannedAt, done: false)
             let probes = PortProbe.probeAll(rows, cache: self.probeCache)
-            self.publish(rows, probes, environment, done: true)
+            self.publish(rows, probes, environment, scannedAt: scannedAt, done: true)
         }
     }
 
-    private func publish(_ rows: [PortRow], _ probes: [String: ProbeResult], _ environment: PortEnvironment, done: Bool) {
+    private func publish(_ rows: [PortRow], _ probes: [String: ProbeResult], _ environment: PortEnvironment, scannedAt: Date, done: Bool) {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             if done {
                 self.isScanning = false
             }
             self.rows = rows
+            self.rowsScannedAt = scannedAt
             self.probes = probes
             self.env = environment
             self.respec()
@@ -533,6 +536,7 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
             switch PortLauncher.restart(row: row, record: record, managed: managed, logsDirectory: logs) {
             case .restarted(let launched):
                 self?.registry.markLaunched(id: record.id, identity: launched.identity)
+                DispatchQueue.main.async { self?.supervisor.reset(record.id) }
                 let outcome = PortLauncher.awaitStart(launched, expectedPorts: record.expectedPorts)
                 if outcome == .exited || outcome == .timeout {
                     Notifier.shared.notify(

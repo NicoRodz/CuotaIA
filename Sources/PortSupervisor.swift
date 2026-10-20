@@ -24,6 +24,8 @@ final class PortSupervisor {
         var nextAttemptAt: Date?
         var awaitingSince: Date?
         var cancelled = false
+        /// Cuándo se cerró a mano: los escaneos anteriores no prueban que siga vivo.
+        var stoppedAt: Date?
         var fallen = false
         var failed = false
     }
@@ -60,6 +62,7 @@ final class PortSupervisor {
     func manualStop(_ id: UUID, releaseManaged: Bool = true) {
         var state = states[id] ?? State()
         state.cancelled = true
+        state.stoppedAt = now()
         state.nextAttemptAt = nil
         state.awaitingSince = nil
         states[id] = state
@@ -90,10 +93,22 @@ final class PortSupervisor {
 
     func tick(rows: [PortRow], scannedAt: Date? = nil) {
         let current = now()
+        let scanTime = scannedAt ?? current
         for record in registry.records where record.pinned {
             var state = states[record.id] ?? State()
             let rowUp = rows.contains { $0.category == .dev && $0.record(in: [record]) != nil }
             let managedAlive = record.managed.map(isAlive) ?? false
+            if state.cancelled {
+                // Cierre manual: nada avisa ni relanza hasta que un escaneo posterior al cierre confirme
+                // que ya no está; una fila de un escaneo anterior (o un apagado lento) no cuenta como vivo.
+                let fresh = state.stoppedAt.map { scanTime > $0 } ?? true
+                if fresh, !rowUp, !managedAlive {
+                    state = State()
+                    state.fallen = true
+                }
+                states[record.id] = state
+                continue
+            }
             let up = rowUp || managedAlive
             if up {
                 if state.upSince == nil {
@@ -104,7 +119,6 @@ final class PortSupervisor {
                 state.nextAttemptAt = nil
                 state.fallen = false
                 state.failed = false
-                state.cancelled = false
                 if current.timeIntervalSince(state.upSince ?? current) >= PortSupervisor.stableAfter {
                     state.attempts = 0
                 }
@@ -127,9 +141,6 @@ final class PortSupervisor {
         state.wasUp = false
         state.upSince = nil
         state.fallen = true
-        if state.cancelled {
-            return
-        }
         guard record.autoRestart == true, record.managed != nil else {
             let ports = record.expectedPorts.map { ":\($0)" }.joined(separator: " ")
             notify("\(record.name) se cayó", "Esperaba \(ports). Lánzalo desde el menú Puertos.", logPath(record))

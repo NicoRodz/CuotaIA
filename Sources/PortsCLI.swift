@@ -324,7 +324,7 @@ enum PortsCLI {
                 rows = PortModel.rows(snapshot: snapshot, containers: [], env: env)
                 lastScan = Date()
             }
-            supervisor.tick(rows: rows)
+            supervisor.tick(rows: rows, scannedAt: lastScan)
             fflush(stdout)
             Thread.sleep(forTimeInterval: 0.25)
         }
