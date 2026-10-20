@@ -58,6 +58,15 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
         }
         RunLoop.main.add(pulse, forMode: .common)
         supervisorTimer = pulse
+        // Los servidores escriben sin parar: el log se rota por tamaño también mientras corren.
+        let rotation = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            let directory = PortLogs.directory(home: self.env.home)
+            for record in self.registry.records where record.lastLaunch != nil {
+                PortLogs.rotateWhileRunning(PortLogs.path(for: record, directory: directory))
+            }
+        }
+        RunLoop.main.add(rotation, forMode: .common)
     }
 
     /// Escanea en la cola utility y pinta el resultado en el hilo principal.

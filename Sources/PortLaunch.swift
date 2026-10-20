@@ -23,7 +23,17 @@ enum PortLogs {
     /// Rota un log que un proceso sigue escribiendo (abierto con O_APPEND): copia a `.log.1` y trunca el original.
     @discardableResult
     static func rotateWhileRunning(_ path: String, limit: UInt64 = PortLogs.limit) -> Bool {
-        false
+        let size = ((try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? UInt64) ?? 0
+        guard size > limit else {
+            return false
+        }
+        let old = path + ".1"
+        try? FileManager.default.removeItem(atPath: old)
+        guard (try? FileManager.default.copyItem(atPath: path, toPath: old)) != nil else {
+            return false
+        }
+        // El proceso tiene el log abierto con O_APPEND: tras truncar, su siguiente escritura cae al inicio.
+        return truncate(path, 0) == 0
     }
 
     static func path(for record: ProjectRecord, directory: String) -> String {
@@ -40,6 +50,32 @@ enum PortLogs {
         let old = path + ".1"
         try? FileManager.default.removeItem(atPath: old)
         return rename(path, old) == 0
+    }
+}
+
+/// Recoge con waitpid a los hijos que la app lanzó: sin esto quedan como zombis hasta que la app muera.
+enum PortReaper {
+    private static let queue = DispatchQueue(label: "cuotaia.ports.reaper", qos: .utility)
+    private static var sources: [Int32: DispatchSourceProcess] = [:]
+
+    static func watch(pid: Int32) {
+        queue.async {
+            let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
+            source.setEventHandler {
+                var status: Int32 = 0
+                waitpid(pid, &status, 0)
+                sources[pid]?.cancel()
+                sources[pid] = nil
+            }
+            sources[pid] = source
+            source.resume()
+            // Si ya terminó antes de registrar la fuente, no habrá evento: se recoge ahora.
+            var status: Int32 = 0
+            if waitpid(pid, &status, WNOHANG) == pid {
+                source.cancel()
+                sources[pid] = nil
+            }
+        }
     }
 }
 
@@ -142,6 +178,7 @@ enum PortLauncher {
         guard result == 0 else {
             throw LaunchError(description: "posix_spawn falló: \(String(cString: strerror(result)))")
         }
+        PortReaper.watch(pid: pid)
         guard let identity = LiveProcessTable().identity(pid: pid) else {
             throw LaunchError(description: "el proceso \(pid) terminó al instante; mira el log")
         }
