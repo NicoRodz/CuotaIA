@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 /// Modos de línea de comandos del gestor de puertos (`--ports-*`), para verificar sin la UI.
@@ -9,6 +10,13 @@ enum PortsCLI {
             return scan(Array(args.dropFirst()))
         case "--ports-lsof-diff":
             return lsofDiff()
+        case "--ports-render":
+            return render(Array(args.dropFirst()))
+        case "--ports-menu-dump":
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            print(PortsMenuController().menuOutline(wait: 2))
+            return 0
         case "--ports-selftest":
             return PortSelfTest.run(directory: args.count > 1 ? args[1] : fixturesDirectory())
         default:
@@ -66,6 +74,30 @@ enum PortsCLI {
             )
         }
         return 0
+    }
+
+    /// Dibuja el menú como texto desde un fixture JSON, o desde la máquina real con `--live`.
+    private static func render(_ args: [String]) -> Int32 {
+        do {
+            let rows: [PortRow]
+            let env: PortEnvironment
+            if args.first == "--live" {
+                env = PortEnvironment.live()
+                rows = PortModel.rows(snapshot: try LivePortSource().snapshot(), containers: [], env: env)
+            } else if let path = args.first {
+                let fixture = try PortFixture.load(URL(fileURLWithPath: path))
+                env = PortEnvironment(fixture: fixture)
+                rows = PortModel.rows(snapshot: fixture.snapshot, containers: fixture.containers, env: env)
+            } else {
+                fputs("uso: --ports-render <fixture.json> | --live\n", stderr)
+                return 2
+            }
+            print(PortMenuBuilder.text(of: PortMenuBuilder.build(rows: rows, env: env)))
+            return 0
+        } catch {
+            fputs("render error: \(error)\n", stderr)
+            return 1
+        }
     }
 
     /// Pares (pid, puerto) únicos del snapshot, ya sin duplicados IPv4/IPv6.

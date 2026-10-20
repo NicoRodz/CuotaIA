@@ -1,0 +1,256 @@
+import Foundation
+
+/// Acción de un ítem del menú; el controlador las ejecuta y `--ports-render` las imprime.
+enum PortAction: Equatable {
+    case openURL(String)
+    case copy(String)
+    case revealInFinder(String)
+    case refresh
+}
+
+/// Texto de una fila del menú, separado en piezas para pintarlo con atributos.
+struct PortRowLabel: Equatable {
+    var running: Bool
+    var port: String
+    var text: String
+    var dim: String?
+    var badges: [String]
+}
+
+indirect enum PortMenuEntry: Equatable {
+    case header(String)
+    case separator
+    case title(PortRowLabel)
+    case info(String, mono: Bool)
+    case action(title: String, hint: String?, PortAction)
+    case row(PortRowLabel, children: [PortMenuEntry])
+    case group(title: String, detail: String, children: [PortMenuEntry])
+}
+
+/// Descripción pura del menú: el controlador la convierte en NSMenu y el render en texto.
+struct PortMenuSpec: Equatable {
+    var entries: [PortMenuEntry]
+    /// Cantidad de puertos Dev para el ícono.
+    var devCount: Int
+    /// Hay un Dev expuesto en LAN: enciende el punto del ícono.
+    var alert: Bool
+}
+
+enum PortMenuBuilder {
+    private static let databasePorts: Set<UInt16> = [3306, 5432, 6379, 27017, 11211]
+    private static let databaseHints = ["postgres", "mysql", "mariadb", "redis", "mongo", "memcached"]
+
+    /// Bases de datos por nombre o imagen; no hablan HTTP, así que no se ofrece «Abrir».
+    static func isDatabase(_ row: PortRow) -> Bool {
+        let haystack = ((row.container?.image ?? "") + " " + row.processName).lowercased()
+        if databaseHints.contains(where: { haystack.contains($0) }) {
+            return true
+        }
+        return row.category == .service && row.ports.count == 1 && databasePorts.contains(row.primaryPort)
+    }
+
+    static func url(for row: PortRow) -> String {
+        "http://localhost:\(row.primaryPort)"
+    }
+
+    static func build(rows: [PortRow], env: PortEnvironment) -> PortMenuSpec {
+        var entries: [PortMenuEntry] = []
+        let dev = rows.filter { $0.category == .dev }
+        let services = rows.filter { $0.category == .service }
+        let apps = rows.filter { $0.category == .app }
+        let system = rows.filter { $0.category == .system }
+
+        if !dev.isEmpty {
+            entries.append(.header("Proyectos"))
+            entries.append(contentsOf: dev.map { entry(for: $0, env: env) })
+        }
+        if !services.isEmpty {
+            if !entries.isEmpty {
+                entries.append(.separator)
+            }
+            let hasDocker = services.contains { $0.container != nil }
+            entries.append(.header(hasDocker ? "Servicios · Docker" : "Servicios"))
+            entries.append(contentsOf: services.map { entry(for: $0, env: env) })
+        }
+        if !apps.isEmpty || !system.isEmpty {
+            if !entries.isEmpty {
+                entries.append(.separator)
+            }
+            if !apps.isEmpty {
+                entries.append(
+                    .group(
+                        title: "Apps",
+                        detail: count(apps),
+                        children: apps.map { entry(for: $0, env: env) }
+                    )
+                )
+            }
+            if !system.isEmpty {
+                entries.append(
+                    .group(
+                        title: "Sistema",
+                        detail: count(system),
+                        children: system.map { entry(for: $0, env: env) }
+                    )
+                )
+            }
+        }
+        if entries.isEmpty {
+            entries.append(.info("Sin puertos en escucha", mono: false))
+        }
+        entries.append(.separator)
+        entries.append(.action(title: "Refrescar", hint: nil, .refresh))
+
+        return PortMenuSpec(
+            entries: entries,
+            devCount: dev.count,
+            alert: dev.contains { $0.exposure == .lan }
+        )
+    }
+
+    private static func count(_ rows: [PortRow]) -> String {
+        let ports = rows.reduce(0) { $0 + $1.ports.count }
+        return "\(ports) \(ports == 1 ? "puerto" : "puertos")"
+    }
+
+    static func label(for row: PortRow) -> PortRowLabel {
+        var text: String
+        var dim: String?
+        if let container = row.container {
+            if let project = container.composeProject {
+                text = project + (container.composeService.map { " · " + $0 } ?? "")
+                dim = "(\(container.name))"
+            } else {
+                text = container.image
+                dim = "(\(container.name))"
+            }
+        } else if let formula = row.brewFormula {
+            text = formula
+            dim = "(brew)"
+        } else if row.category == .dev {
+            text = row.project?.name ?? row.processName
+            if row.project != nil, row.processName != text {
+                dim = "· " + row.processName
+            }
+        } else {
+            text = row.processName
+        }
+        if row.multiplicity > 1 {
+            dim = (dim.map { $0 + " " } ?? "") + "×\(row.multiplicity)"
+        }
+        var badges: [String] = []
+        if row.exposure == .lan {
+            badges.append("LAN")
+        }
+        if row.isOrphan {
+            badges.append("HUÉRFANO")
+        }
+        return PortRowLabel(
+            running: true,
+            port: String(row.primaryPort),
+            text: text,
+            dim: dim,
+            badges: badges
+        )
+    }
+
+    static func entry(for row: PortRow, env: PortEnvironment) -> PortMenuEntry {
+        let label = label(for: row)
+        return .row(label, children: details(for: row, label: label, env: env))
+    }
+
+    /// Submenú de solo lectura: datos deshabilitados y las acciones que no cambian nada.
+    static func details(for row: PortRow, label: PortRowLabel, env: PortEnvironment) -> [PortMenuEntry] {
+        var items: [PortMenuEntry] = [.title(label), .separator]
+
+        if let container = row.container {
+            items.append(.info("contenedor: \(container.name) · imagen \(container.image)", mono: false))
+            items.append(.info("puertos: " + row.ports.map(String.init).joined(separator: ", "), mono: false))
+        } else {
+            let pids = row.identities.map { String($0.pid) }.joined(separator: ", ")
+            let uptime = row.startedAt.map { " · uptime " + PortFormat.uptime(env.now - $0) } ?? ""
+            items.append(.info("pid \(pids)\(row.identities.count > 1 ? " (×\(row.identities.count))" : "")\(uptime)", mono: false))
+        }
+        items.append(
+            .info("bind: \(row.exposure == .lan ? "LAN" : "local") (\(row.addresses.joined(separator: ", ")))", mono: false)
+        )
+        if row.isOrphan {
+            items.append(.info("huérfano: su terminal ya no existe (ppid 1, sin tty)", mono: false))
+        }
+        if !row.commandLine.isEmpty {
+            items.append(.info("cmd: " + PortFormat.truncate(row.commandLine, to: 110), mono: true))
+        }
+        if let cwd = row.cwd, cwd != "/" {
+            items.append(.info("cwd: " + PortFormat.shortPath(cwd, home: env.home), mono: true))
+        }
+
+        var actions: [PortMenuEntry] = []
+        if row.category != .system {
+            if isDatabase(row) {
+                actions.append(.action(title: "Copiar dirección", hint: nil, .copy("localhost:\(row.primaryPort)")))
+            } else {
+                let url = self.url(for: row)
+                actions.append(.action(title: "Abrir", hint: url, .openURL(url)))
+                actions.append(.action(title: "Copiar URL", hint: nil, .copy(url)))
+            }
+            if let path = finderPath(for: row) {
+                actions.append(.action(title: "Mostrar en Finder", hint: nil, .revealInFinder(path)))
+            }
+        }
+        if !actions.isEmpty {
+            items.append(.separator)
+            items.append(contentsOf: actions)
+        }
+        return items
+    }
+
+    /// La carpeta del proyecto, o el `.app` si la fila es una aplicación.
+    private static func finderPath(for row: PortRow) -> String? {
+        if row.category == .app, let path = row.process?.path, let range = path.range(of: ".app/") {
+            return String(path[..<range.lowerBound]) + ".app"
+        }
+        return row.project?.root ?? row.cwd
+    }
+
+    // MARK: Texto
+
+    /// El menú como texto, con los submenús expandidos; es lo que imprime `--ports-render`.
+    static func text(of spec: PortMenuSpec) -> String {
+        var lines: [String] = []
+        lines.append("ícono: network \(spec.devCount)\(spec.alert ? " ●" : "")")
+        write(spec.entries, indent: "", into: &lines)
+        return lines.joined(separator: "\n")
+    }
+
+    static func plain(_ label: PortRowLabel) -> String {
+        var parts = [label.running ? "●" : "○", label.port.padding(toLength: 5, withPad: " ", startingAt: 0), label.text]
+        if let dim = label.dim {
+            parts.append(dim)
+        }
+        parts.append(contentsOf: label.badges.map { "[\($0)]" })
+        return parts.joined(separator: " ")
+    }
+
+    private static func write(_ entries: [PortMenuEntry], indent: String, into lines: inout [String]) {
+        for entry in entries {
+            switch entry {
+            case .header(let title):
+                lines.append(indent + title)
+            case .separator:
+                lines.append(indent + "---")
+            case .title(let label):
+                lines.append(indent + plain(label))
+            case .info(let text, _):
+                lines.append(indent + "  " + text)
+            case .action(let title, let hint, _):
+                lines.append(indent + "  > " + title + (hint.map { "  " + $0 } ?? ""))
+            case .row(let label, let children):
+                lines.append(indent + "  " + plain(label) + " ▸")
+                write(children, indent: indent + "      ", into: &lines)
+            case .group(let title, let detail, let children):
+                lines.append(indent + "  \(title)  \(detail) ▸")
+                write(children, indent: indent + "      ", into: &lines)
+            }
+        }
+    }
+}

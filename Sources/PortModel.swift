@@ -399,7 +399,8 @@ enum PortModel {
         var project = container == nil
             ? (self.project(cwd: launcher.cwd, env: env) ?? self.project(cwd: process.cwd, env: env))
             : nil
-        var cwd = launcher.cwd ?? process.cwd
+        // El cwd de un contenedor es el de su `docker compose`; el del backend no dice nada.
+        var cwd = container == nil ? (launcher.cwd ?? process.cwd) : nil
         if let container = container, let directory = container.composeWorkingDir {
             cwd = directory
             project = PortProject(
@@ -410,9 +411,7 @@ enum PortModel {
         }
         let formula = brewFormula(of: process, env: env)
         let category = category(of: process, project: project, brewFormula: formula, env: env)
-        let command = container != nil
-            ? container!.image
-            : PortCommandNormalizer.normalize(argv: launcher.argv)
+        let command = container == nil ? PortCommandNormalizer.normalize(argv: launcher.argv) : ""
         return PortRow(
             id: "\(process.identity.pid):\(process.identity.startMicros):\(ports.first ?? 0)",
             ports: ports,
@@ -456,5 +455,10 @@ enum PortFormat {
     /// Reemplaza `$HOME` por `~` para que las rutas quepan en el menú.
     static func shortPath(_ path: String, home: String) -> String {
         path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
+    }
+
+    /// Recorta un texto largo con «…» al final para que el menú no crezca sin límite.
+    static func truncate(_ text: String, to limit: Int) -> String {
+        text.count <= limit ? text : String(text.prefix(limit - 1)) + "…"
     }
 }

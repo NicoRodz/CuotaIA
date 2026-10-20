@@ -1,7 +1,7 @@
 [
   {
     "category": "service",
-    "command": "mariadb:10.11",
+    "command": "",
     "container": "zecore-mariadb-1",
     "exposure": "local",
     "multiplicity": 1,
@@ -17,7 +17,7 @@
   },
   {
     "category": "service",
-    "command": "frappe/bench",
+    "command": "",
     "container": "frappe-1",
     "exposure": "lan",
     "multiplicity": 4,

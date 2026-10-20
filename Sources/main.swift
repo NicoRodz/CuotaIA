@@ -3,10 +3,12 @@ import AppKit
 /// Punto de entrada de la aplicación de barra de estado.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var status: StatusBarController?
+    var ports: PortsMenuController?
 
     /// Crea el controlador al terminar de iniciar la aplicación.
     func applicationDidFinishLaunching(_ notification: Notification) {
         status = StatusBarController(providers: Accounts.providers())
+        ports = PortsMenuController()
     }
 
     /// Cierra el heartbeat de anclaje: su techo de 90 s vive en el main queue y muere con la app.

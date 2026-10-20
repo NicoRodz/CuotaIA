@@ -129,6 +129,13 @@ enum PortSelfTest {
                     [PortRowSummary].self, from: Data(contentsOf: expectedURL)
                 )
                 check("fixture \(base)", got == expected, "\n--- obtuvo\n\(encode(got))\n--- esperaba\n\(encode(expected))")
+
+                let renderURL = url.appendingPathComponent(base + ".render.txt")
+                if let golden = try? String(contentsOf: renderURL, encoding: .utf8) {
+                    let env = PortEnvironment(fixture: fixture)
+                    let text = PortMenuBuilder.text(of: PortMenuBuilder.build(rows: rows, env: env)) + "\n"
+                    check("menú \(base)", text == golden, "\n--- obtuvo\n\(text)--- esperaba\n\(golden)")
+                }
             } catch {
                 check("fixture \(base)", false, "\(error)")
             }

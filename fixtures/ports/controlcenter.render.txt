@@ -1,0 +1,22 @@
+ícono: network 0
+  Sistema  3 puertos ▸
+        ● 5000  ControlCenter [LAN] ▸
+            ● 5000  ControlCenter [LAN]
+            ---
+              pid 659 · uptime 2 h 0 min
+              bind: LAN (0.0.0.0, ::)
+              cmd: /System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter
+        ● 7000  ControlCenter [LAN] ▸
+            ● 7000  ControlCenter [LAN]
+            ---
+              pid 659 · uptime 2 h 0 min
+              bind: LAN (0.0.0.0, ::)
+              cmd: /System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter
+        ● 54718 rapportd [LAN] ▸
+            ● 54718 rapportd [LAN]
+            ---
+              pid 640 · uptime 2 h 0 min
+              bind: LAN (0.0.0.0, ::)
+              cmd: rapportd
+---
+  > Refrescar
