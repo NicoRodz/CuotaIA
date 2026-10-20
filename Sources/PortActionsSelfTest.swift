@@ -177,7 +177,10 @@ extension PortSelfTest {
               "\(plan.mode) \(plan.reason) \(table.signals) \(report.sent)")
         row.launcher = fixture.snapshot.processes.first { $0.identity.pid == 300 }
         let other = PortKill.plan(row: row, table: table, selfPid: 99_999, selfPgid: 99_999, myUID: 501)
-        check("kill: un launcher cuyo grupo incluye a otros procesos de la herramienta se cae al subárbol", other.mode == .group || other.mode == .subtree)
+        let otherReport = PortKill.signal(SIGTERM, plan: other, table: table)
+        check("kill: un agente declarado launcher, líder y con shell interactiva de padre, cae al subárbol (claude en terminals)",
+              other.mode == .subtree && other.reason.contains("shell, terminal, editor o agente")
+                && !otherReport.sent.contains { $0.contains("killpg") }, "\(other.mode) \(other.reason) \(otherReport.sent)")
     }
 
     /// El pid se reusa después de armar el plan: la reverificación justo antes de enviar lo frena.
