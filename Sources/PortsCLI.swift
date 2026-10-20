@@ -243,7 +243,8 @@ enum PortsCLI {
             print("pide confirmación: " + reasons.joined(separator: "; "))
         }
         let table = LiveProcessTable()
-        let plan = PortKill.plan(row: row, table: table)
+        let managedFile = value("--file", in: args).map { PortRegistry(url: URL(fileURLWithPath: $0)) }
+        let plan = PortKill.plan(row: row, table: table, managed: Set((managedFile?.records ?? []).compactMap { $0.managed }))
         if dryRun {
             PortKill.describe(plan, table: table).forEach { print($0) }
             return plan.mode == .refused ? 4 : 0
@@ -406,7 +407,7 @@ enum PortsCLI {
             return 3
         }
         let logs = value("--logs", in: args) ?? PortLogs.directory(home: env.home)
-        switch PortLauncher.restart(row: row, record: record, logsDirectory: logs) {
+        switch PortLauncher.restart(row: row, record: record, managed: Set(registry.records.compactMap { $0.managed }), logsDirectory: logs) {
         case .restarted(let launched):
             registry.markLaunched(id: record.id, identity: launched.identity)
             print("reiniciado pid=\(launched.identity.pid) log=\(launched.log)")

@@ -221,10 +221,13 @@ enum PortKill {
             } else if liveLauncher.uid != myUID {
                 fallback = "el launcher es de otro usuario"
             } else if let leader = table.process(pid: pgid) {
+                let parent = table.process(pid: leader.ppid)
                 if leader.uid != myUID {
                     fallback = "el líder del grupo \(pgid) es de otro usuario"
-                } else if PortModel.isBoundary(leader, parent: table.process(pid: leader.ppid)) {
-                    fallback = "el líder del grupo \(pgid) es \(leader.name) (shell o terminal): se cae al subárbol del listener"
+                } else if PortModel.isBoundary(leader) {
+                    fallback = "el líder del grupo \(pgid) es \(leader.name) (shell, terminal, editor o agente): se cae al subárbol del listener"
+                } else if !managed.contains(leader.identity), !(parent.map(PortModel.isInteractiveShell) ?? false) {
+                    fallback = "el líder del grupo \(pgid) ni lo lanzó la app ni es hijo de una shell interactiva con TTY: se cae al subárbol del listener"
                 } else {
                     let members = table.groupMembers(pgid: pgid)
                     if members.contains(where: { protected.contains($0.identity.pid) }) {
@@ -237,7 +240,7 @@ enum PortKill {
                         return KillPlan(
                             mode: .group, port: row.primaryPort, hosts: hosts, pgid: pgid, leader: leader.identity,
                             members: all.sorted { $0.identity.pid < $1.identity.pid },
-                            reason: "grupo \(pgid), líder \(leader.name) vivo y de tu usuario"
+                            reason: "grupo \(pgid), líder \(leader.name) \(managed.contains(leader.identity) ? "lanzado por la app" : "hijo de una shell interactiva")"
                         )
                     }
                 }

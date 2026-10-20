@@ -193,9 +193,10 @@ enum PortLauncher {
         row: PortRow,
         record: ProjectRecord,
         table: ProcessTable = LiveProcessTable(),
+        managed: Set<ProcIdentity> = [],
         logsDirectory: String
     ) -> RestartResult {
-        let plan = PortKill.plan(row: row, table: table)
+        let plan = PortKill.plan(row: row, table: table, managed: managed)
         guard plan.mode != .refused else {
             return .refused(plan.reason)
         }

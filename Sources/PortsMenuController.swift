@@ -528,8 +528,9 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
         }
         let logs = PortLogs.directory(home: env.home)
         supervisor.manualStop(record.id, releaseManaged: false)
+        let managed = managedIdentities
         actionQueue.async { [weak self] in
-            switch PortLauncher.restart(row: row, record: record, logsDirectory: logs) {
+            switch PortLauncher.restart(row: row, record: record, managed: managed, logsDirectory: logs) {
             case .restarted(let launched):
                 self?.registry.markLaunched(id: record.id, identity: launched.identity)
                 let outcome = PortLauncher.awaitStart(launched, expectedPorts: record.expectedPorts)
@@ -550,6 +551,11 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
     }
 
     // MARK: Matar
+
+    /// Lo que la app lanzó: único líder de grupo al que se le hace killpg sin ser hijo de una shell con TTY.
+    private var managedIdentities: Set<ProcIdentity> {
+        Set(registry.records.compactMap { $0.managed })
+    }
 
     private func confirm(_ ref: PortRowRef, verb: String, then run: @escaping () -> Void) {
         guard !ref.confirm.isEmpty else {
@@ -584,12 +590,13 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
             tell("Ya no está", "Nada escucha ya en :\(ref.port).")
             return
         }
+        let managed = managedIdentities
         if let record = row.record(in: registry.records) {
             supervisor.manualStop(record.id)
         }
         actionQueue.async { [weak self] in
             let table = LiveProcessTable()
-            let plan = PortKill.plan(row: row, table: table)
+            let plan = PortKill.plan(row: row, table: table, managed: managed)
             let report = PortKill.signal(SIGTERM, plan: plan, table: table)
             if plan.mode == .refused || !report.failed.isEmpty {
                 self?.tell("No se pudo matar :\(ref.port)", (plan.mode == .refused ? plan.reason : report.failed.joined(separator: "\n")))

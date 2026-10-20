@@ -207,36 +207,65 @@ enum PortModel {
         return [process.name, argv0, binary].map { $0.hasPrefix("-") ? String($0.dropFirst()) : $0 }
     }
 
-    /// Un `sh -c vite` solo es el envoltorio de un runner (npm, node, make, python…).
-    private static func isWrapperParent(_ parent: PortProcess) -> Bool {
-        let wrappers: Set<String> = ["npm", "npx", "pnpm", "yarn", "bun", "node", "nodejs", "deno", "make"]
-        if names(of: parent).contains(where: { terminals.contains($0.lowercased()) }) {
+    /// Envoltorios conocidos por los que se sube hacia el launcher: runners de paquetes, `make` y
+    /// los gestores de Procfile. Lo que no está aquí no se atraviesa nunca.
+    private static let wrapperRunners: Set<String> = [
+        "npm", "npx", "pnpm", "pnpx", "yarn", "bun", "bunx", "make", "bench", "honcho", "foreman", "overmind"
+    ]
+    private static let scriptInterpreters: Set<String> = ["node", "nodejs", "bun", "deno", "ruby", "python", "python3"]
+
+    /// Nombre del runner si el proceso es uno: por su argv[0] o por el script que corre un intérprete
+    /// (`node …/npm-cli.js`, `python3 …/bin/bench`).
+    static func wrapperRunner(_ process: PortProcess) -> String? {
+        guard let first = process.argv.first else {
+            return nil
+        }
+        func stem(_ path: String) -> String {
+            var name = ((path as NSString).lastPathComponent as NSString).deletingPathExtension.lowercased()
+            if name.hasSuffix("-cli") {
+                name = String(name.dropLast(4))
+            }
+            return name
+        }
+        let head = stem(first.hasPrefix("-") ? String(first.dropFirst()) : first)
+        if wrapperRunners.contains(head) {
+            return head
+        }
+        let interpreter = head.hasPrefix("python") ? "python" : head
+        guard scriptInterpreters.contains(interpreter),
+              let script = process.argv.dropFirst().first(where: { !$0.hasPrefix("-") }) else {
+            return nil
+        }
+        let name = stem(script)
+        return wrapperRunners.contains(name) ? name : nil
+    }
+
+    /// El `sh -c vite` que un runner interpone entre él y su hijo.
+    static func isRunnerShell(_ process: PortProcess, parent: PortProcess?) -> Bool {
+        guard let parent = parent, wrapperRunner(parent) != nil, process.argv.contains("-c") else {
             return false
         }
-        return isRuntime(parent) || names(of: parent).contains { wrappers.contains($0.lowercased()) }
+        return names(of: process).contains { shells.contains($0.lowercased()) }
     }
 
-    /// Shell, multiplexor, terminal, editor o agente: el límite de la subida por ppid.
-    /// Un `zsh -c` cuyo padre no es un runner es el shell de una herramienta (un agente, un editor), no un envoltorio.
-    static func isBoundary(_ process: PortProcess, parent: PortProcess? = nil) -> Bool {
-        let lowered = names(of: process).map { $0.lowercased() }
-        if shells.contains(lowered[0]), process.argv.contains("-c") {
-            if let parent = parent, isWrapperParent(parent) {
-                return false
-            }
-            return true
-        }
-        return lowered.contains { shells.contains($0) || terminals.contains($0) } || process.name.hasPrefix("Code Helper")
+    /// Shell, multiplexor, terminal, editor o agente: nunca se mata su grupo.
+    static func isBoundary(_ process: PortProcess) -> Bool {
+        names(of: process).map { $0.lowercased() }.contains { shells.contains($0) || terminals.contains($0) }
+            || process.name.hasPrefix("Code Helper")
     }
 
-    /// Sube por ppid hasta que el padre sea un límite o launchd; el hijo de ese padre es el launcher.
+    /// Una shell de una terminal: sin `-c` y con TTY.
+    static func isInteractiveShell(_ process: PortProcess) -> Bool {
+        process.hasTTY && !process.argv.contains("-c") && names(of: process).contains { shells.contains($0.lowercased()) }
+    }
+
+    /// Sube solo por envoltorios conocidos (runners y su `sh -c`); cualquier otro padre, sea un IDE, un
+    /// agente, un script o launchd, detiene la subida y deja como launcher al último envoltorio.
     static func launcher(of listener: PortProcess, byPid: [Int32: PortProcess]) -> PortProcess {
         var current = listener
         var visited = Set<Int32>([listener.identity.pid])
-        while let parent = byPid[current.ppid],
-              current.ppid > 1,
-              !isBoundary(parent, parent: byPid[parent.ppid]),
-              !visited.contains(parent.identity.pid) {
+        while let parent = byPid[current.ppid], current.ppid > 1, !visited.contains(parent.identity.pid),
+              wrapperRunner(parent) != nil || isRunnerShell(parent, parent: byPid[parent.ppid]) {
             visited.insert(parent.identity.pid)
             current = parent
         }

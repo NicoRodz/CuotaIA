@@ -104,6 +104,7 @@ extension PortSelfTest {
                 check("kill \(label)", false, "\(error)")
             }
         }
+        launcherWhitelist(killDirectory)
         killNeverHitsAncestors(base)
         killReuseBetweenPlanAndSignal(base)
         killWaitAndForce(base)
@@ -123,6 +124,37 @@ extension PortSelfTest {
             return nil
         }
         return (fixture, row)
+    }
+
+    /// Se sube solo por envoltorios conocidos: un IDE, un agente o launchd detienen la subida.
+    private static func launcherWhitelist(_ directory: String) {
+        let cases: [(String, UInt16, Int32)] = [
+            ("ide-vite-ide-leads-group", 47021, 800), ("ide-vite-npm-leads-group", 47022, 800),
+            ("agent-aider-python-shebang", 47023, 320), ("agent-node-shebang", 47024, 320),
+            ("agent-claude-listens", 47025, 300), ("app-launched-leads-group", 47026, 200)
+        ]
+        for (name, port, expected) in cases {
+            guard let spec = try? JSONDecoder().decode(KillFixture.self, from: Data(contentsOf: URL(fileURLWithPath: directory + "/" + name + ".json"))),
+                  let fixture = spec.inline,
+                  let row = PortModel.rows(snapshot: fixture.snapshot, containers: [], env: PortEnvironment(fixture: fixture)).first(where: { $0.ports.contains(port) }) else {
+                check("launcher \(name)", false, "sin fixture")
+                continue
+            }
+            check("launcher \(name): sube solo por runners y su sh -c (\(expected))", row.launcher?.identity.pid == expected, "obtuvo \(String(describing: row.launcher?.identity.pid))")
+        }
+        let bench = PortProcess(
+            identity: ProcIdentity(pid: 1, startMicros: 1), ppid: 1, pgid: 1, uid: 501, hasTTY: false, name: "python3",
+            path: nil, argv: ["python3", "/Users/t/env/bin/bench", "start"], cwd: nil, env: [:]
+        )
+        var plain = bench
+        plain.argv = ["python3", "/Users/t/.local/bin/aider"]
+        var node = bench
+        node.argv = ["node", "/opt/homebrew/lib/node_modules/npm/bin/npm-cli.js", "run", "dev"]
+        var make = bench
+        make.argv = ["make", "dev"]
+        check("runners: bench, npm por node, make y un script cualquiera",
+              PortModel.wrapperRunner(bench) == "bench" && PortModel.wrapperRunner(node) == "npm"
+                && PortModel.wrapperRunner(make) == "make" && PortModel.wrapperRunner(plain) == nil)
     }
 
     /// Regresión: un listener lanzado por la herramienta de un agente no arrastra al grupo del agente.
