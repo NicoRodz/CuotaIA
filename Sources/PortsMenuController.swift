@@ -486,9 +486,12 @@ final class PortsMenuController: NSObject, NSMenuDelegate {
     }
 
     private func restart(_ ref: PortRowRef, recordId: UUID) {
-        guard let row = rows.first(where: { $0.id == ref.id }), let record = registry.record(id: recordId) else {
+        guard let row = rows.first(where: { $0.id == ref.id }), var record = registry.record(id: recordId) else {
             tell("Ya no está", "Nada escucha ya en :\(ref.port).")
             return
+        }
+        if record.expectedPorts.isEmpty {
+            record.expectedPorts = row.ports
         }
         let logs = PortLogs.directory(home: env.home)
         actionQueue.async { [weak self] in

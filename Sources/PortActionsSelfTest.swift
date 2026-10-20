@@ -106,6 +106,7 @@ extension PortSelfTest {
         brewCommands()
         launching(base)
         editing(base)
+        wrapper(base)
     }
 
     private static func npmWorker(_ base: URL) -> (PortFixture, PortRow)? {
@@ -365,5 +366,46 @@ extension PortSelfTest {
         let without = PortMenuBuilder.text(of: PortMenuBuilder.build(rows: rows, records: registry.records, env: env, context: PortActionContext(myUID: 501)))
         check("editar URL: sin override vuelve a localhost", without.contains("> Abrir  http://localhost:5173") && without.contains("> Editar URL…\n"), without)
         check("editar: un proyecto desconocido se rechaza", failed(registry.setURL(id: UUID(), to: "")))
+    }
+}
+
+extension PortSelfTest {
+    static func wrapper(_ base: URL) {
+        let env = PortEnvironment(home: "/Users/t", now: 0, exists: { $0 == "/Users/t/dev/app/package.json" })
+        let request = PortRun.request(
+            argv: ["npm", "run", "dev", "--", "--host", "my host"], cwd: "/Users/t/dev/app/web",
+            env: ["PORT": "3000", "API_TOKEN": "hunter2", "NODE_ENV": "development", "HOME": "/Users/t"], environment: env
+        )
+        check("ports-run: el comando queda con quoting POSIX y el proyecto sale del marcador",
+              request?.commandLine == "npm run dev -- --host 'my host'" && request?.name == "app" && request?.cwd == "/Users/t/dev/app/web",
+              "\(String(describing: request))")
+        check("ports-run: el env pasa por el filtro (sin secretos ni HOME)", request?.env == ["PORT": "3000", "NODE_ENV": "development"], "\(String(describing: request?.env))")
+        check("ports-run: sin comando no hay petición", PortRun.request(argv: [], cwd: "/x", env: [:], environment: env) == nil
+              && PortRun.request(argv: [""], cwd: "/x", env: [:], environment: env) == nil)
+        check("ports-run: resuelve contra el PATH y no registra lo que no existe",
+              PortRun.resolves("npm", path: "/x:/opt/bin", isExecutable: { $0 == "/opt/bin/npm" })
+                && !PortRun.resolves("npm", path: "/x:/opt/bin", isExecutable: { _ in false })
+                && PortRun.resolves("./run.sh", path: "", isExecutable: { $0 == "./run.sh" }))
+        check("ports-run: la forma registrada coincide con la que verá el escaneo",
+              request?.commandLine.hasPrefix(PortCommandNormalizer.normalize(argv: ["node", "/opt/homebrew/lib/node_modules/npm/bin/npm-cli.js", "run", "dev"])) == true)
+
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ports-run-\(getpid())")
+        try? FileManager.default.removeItem(at: dir)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("proyectos.json")
+        let registry = PortRegistry(url: file)
+        guard let request = request else { return }
+        let first = registry.register(request, source: .wrapper)
+        let again = registry.register(request, source: .wrapper)
+        let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        check("ports-run: registra una vez, source wrapper, sin secretos en disco",
+              registry.records.count == 1 && first.id == again.id && first.source == .wrapper && !text.contains("hunter2"), text)
+        let other = PortRegistry(url: dir.appendingPathComponent("otro.json"))
+        var inferred = request
+        inferred.env = [:]
+        other.register(inferred, source: .inferred)
+        other.register(request, source: .wrapper)
+        check("ports-run: capturar sobre un inferido lo asciende a wrapper y completa el env",
+              other.records.count == 1 && other.records[0].source == .wrapper && other.records[0].env == ["PORT": "3000", "NODE_ENV": "development"], "\(other.records)")
     }
 }

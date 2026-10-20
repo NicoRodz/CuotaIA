@@ -263,8 +263,22 @@ final class PortRegistry {
     func register(_ request: PinRequest, source: RecordSource) -> ProjectRecord {
         lock.lock()
         defer { lock.unlock() }
-        if let existing = projects.first(where: { $0.cwd == request.cwd && $0.matchCommand == request.commandLine }) {
-            return existing
+        if let index = projects.firstIndex(where: { $0.cwd == request.cwd && $0.matchCommand == request.commandLine }) {
+            // Lo capturado a propósito pesa más que lo inferido, y el env que llega ya filtrado se completa.
+            var dirty = false
+            if source == .wrapper, projects[index].source == .inferred {
+                projects[index].source = .wrapper
+                dirty = true
+            }
+            let env = PortEnvFilter.filter(request.env)
+            if projects[index].env.isEmpty, !env.isEmpty {
+                projects[index].env = env
+                dirty = true
+            }
+            if dirty {
+                writeLocked()
+            }
+            return projects[index]
         }
         let record = ProjectRecord(
             id: UUID(), name: request.name, cwd: request.cwd, commandLine: request.commandLine,

@@ -30,6 +30,8 @@ enum PortsCLI {
             return docker(Array(args.dropFirst()))
         case "--ports-kill":
             return kill(Array(args.dropFirst()))
+        case "--ports-run":
+            return PortRun.run(Array(args.dropFirst()))
         case "--ports-launch":
             return launch(Array(args.dropFirst()))
         case "--ports-restart":
@@ -322,9 +324,12 @@ enum PortsCLI {
         if found == nil, adopt, let request = row.pinRequest {
             found = registry.register(request, source: .inferred)
         }
-        guard let record = found else {
+        guard var record = found else {
             print("la fila de :\(port) no está en el registro \(file)")
             return 3
+        }
+        if record.expectedPorts.isEmpty {
+            record.expectedPorts = row.ports
         }
         let reasons = PortKillPolicy.confirmation(for: row, myUID: getuid(), keepAlivePaths: LaunchdKeepAlive.load(home: env.home))
         if !reasons.isEmpty && !args.contains("--yes") {
