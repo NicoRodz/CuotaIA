@@ -4,11 +4,13 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var status: StatusBarController?
     var ports: PortsMenuController?
+    var system: SystemStatsController?
 
     /// Crea el controlador al terminar de iniciar la aplicación.
     func applicationDidFinishLaunching(_ notification: Notification) {
         status = StatusBarController(providers: Accounts.providers())
         ports = PortsMenuController()
+        system = SystemStatsController()
     }
 
     /// Cierra el heartbeat de anclaje: su techo de 90 s vive en el main queue y muere con la app.
@@ -225,6 +227,8 @@ if args.count > 1 && args[1] == "--demo" {
     exit(Int32(simulate(args[2])))
 } else if args.count == 3 && args[1] == "--render" {
     exit(Int32(render(args[2])))
+} else if args.count > 1 && args[1].hasPrefix("--stats-") {
+    exit(SystemStatsCLI.run(Array(args.dropFirst())))
 } else if args.count > 1 && args[1].hasPrefix("--ports-") {
     exit(PortsCLI.run(Array(args.dropFirst())))
 } else {
