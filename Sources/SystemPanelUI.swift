@@ -24,7 +24,11 @@ final class SystemPanelUI {
     private let gpuSpark = Sparkline()
     private let gpuMemory = PanelChrome.label("", size: 12, mono: true)
     private let tempValue = PanelChrome.label("", size: 20, weight: .light, mono: true)
-    private let tempBar = LevelBar()
+    private let tempBar: LevelBar = {
+        let bar = LevelBar()
+        bar.usesTemperaturePalette = true
+        return bar
+    }()
     private let tempCaption = PanelChrome.label("", size: 11, color: .secondaryLabelColor)
     private let sortControl = NSSegmentedControl(labels: ["RAM", "CPU"], trackingMode: .selectOne, target: nil, action: nil)
     private let processRows = (0..<SystemPanelUI.processLimit).map { _ in ProcessRowView() }
@@ -102,7 +106,7 @@ final class SystemPanelUI {
         gpuSpark.samples = history.gpu.values
         gpuMemory.stringValue = spec.gpuMemory
         tempValue.stringValue = spec.temperatureHeadline
-        tempValue.textColor = spec.temperatureLevel == .ok ? .labelColor : levelColor(spec.temperatureLevel)
+        tempValue.textColor = spec.temperatureLevel == .ok ? .labelColor : temperatureLevelColor(spec.temperatureLevel)
         tempCaption.stringValue = spec.temperatureCaption
         tempBar.level = spec.temperatureLevel
         tempBar.set([CGFloat(spec.temperatureFraction)], animated: animated)

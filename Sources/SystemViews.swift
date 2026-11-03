@@ -9,6 +9,15 @@ func levelColor(_ level: StatLevel) -> NSColor {
     }
 }
 
+/// Color de un nivel de temperatura: misma paleta que el texto de la barra de menú (`BarPalette`).
+func temperatureLevelColor(_ level: StatLevel) -> NSColor {
+    switch level {
+    case .ok: return .controlAccentColor
+    case .warn: return BarPalette.temperatureWarn
+    case .crit: return BarPalette.temperatureCrit
+    }
+}
+
 /// Vista dibujada cuyos valores (0…1) se interpolan hacia el nuevo objetivo, sin parpadeo al refrescar.
 class TweenView: NSView {
     private(set) var displayed: [CGFloat] = []
@@ -54,6 +63,8 @@ class TweenView: NSView {
 /// Barra horizontal de una sola magnitud (swap), mismo aspecto que `ProgressView`.
 final class LevelBar: TweenView {
     var level: StatLevel = .ok { didSet { needsDisplay = true } }
+    /// Temperatura: usa la paleta amarillo/magenta de la barra de menú en vez de naranjo/rojo.
+    var usesTemperaturePalette = false { didSet { needsDisplay = true } }
 
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds
@@ -62,7 +73,7 @@ final class LevelBar: TweenView {
         NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
         let fraction = min(1, max(0, displayed.first ?? 0))
         guard fraction > 0 else { return }
-        levelColor(level).setFill()
+        (usesTemperaturePalette ? temperatureLevelColor(level) : levelColor(level)).setFill()
         let width = max(rect.height, rect.width * fraction)
         NSBezierPath(
             roundedRect: NSRect(x: 0, y: 0, width: width, height: rect.height),
