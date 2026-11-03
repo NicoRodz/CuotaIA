@@ -1,12 +1,5 @@
 import AppKit
 
-/// Panel que puede recibir foco sin activar la aplicación anfitriona.
-final class QuotaPanel: NSPanel {
-    override var canBecomeKey: Bool {
-        true
-    }
-}
-
 /// Barra de progreso coloreada que representa el consumo de una cuota.
 final class ProgressView: NSView {
     var percent: Double = 0 {
@@ -38,70 +31,32 @@ final class ProgressView: NSView {
 
 /// Construye y presenta el panel emergente de estado y acciones.
 final class PanelUI: NSObject {
-    /// Radio de las esquinas del vidrio, alineado con los popovers del sistema.
-    private static let cornerRadius: CGFloat = 18
-    /// Separación entre el borde inferior de la barra de menús y el techo del panel.
-    private static let menuBarGap: CGFloat = 5
-    /// Ancho total del panel; los contenidos ocupan este ancho menos los márgenes laterales.
-    private static let panelWidth: CGFloat = 320
-    /// Ancho útil de cada fila una vez descontados los márgenes laterales.
-    private static let rowWidth = panelWidth - 36
+    private static let rowWidth = PanelChrome.rowWidth
 
     var onRefresh: (() -> Void)?
     private let login = LoginItem()
     private let glass: NSView
     private let content = NSStackView()
-    private lazy var panel = QuotaPanel(
-        contentRect: .zero,
-        styleMask: [.borderless, .nonactivatingPanel],
-        backing: .buffered,
-        defer: false
-    )
-    private var globalMonitor: Any?
-    private var localMonitor: Any?
-    private var resignObserver: NSObjectProtocol?
-    private weak var highlightedItem: NSStatusItem?
+    private var presenter: PanelPresenter?
     /// La línea de estado del anclaje, para poder reescribirla sin rearmar el pie del panel.
     private weak var anclaEstadoField: NSTextField?
 
     override init() {
-        glass = PanelUI.makeRoot(glass: true, appearance: nil)
+        glass = PanelChrome.makeRoot(glass: true, appearance: nil)
         super.init()
-        configureContent()
-        configurePanel()
+        PanelChrome.installContent(content, in: glass)
+        presenter = PanelPresenter(glass: glass)
     }
 
     private init(glass: NSView) {
         self.glass = glass
         super.init()
-        configureContent()
+        PanelChrome.installContent(content, in: glass)
     }
 
     /// Abre el panel centrado y separado del botón de la barra de estado.
     func show(relativeTo button: NSView, item: NSStatusItem) {
-        close()
-        layoutPanel()
-        guard let window = button.window else { return }
-
-        let buttonRect = button.convert(button.bounds, to: nil)
-        let screenRect = window.convertToScreen(buttonRect)
-        guard let screen = window.screen ?? NSScreen.screens.first else { return }
-        let visible = screen.visibleFrame.insetBy(dx: 8, dy: 8)
-        let size = panel.frame.size
-        // El techo cuelga del borde inferior de la barra de menús, no del botón: el botón está
-        // centrado dentro de la barra y colgar de él deja el panel más arriba que los del sistema.
-        let anchor = min(screenRect.minY, screen.visibleFrame.maxY) - PanelUI.menuBarGap
-        let x = min(max(screenRect.midX - size.width / 2, visible.minX), visible.maxX - size.width)
-        // El techo se limita contra `visibleFrame` sin margen: el inset de 8 es para los bordes
-        // laterales e inferior, y aplicarlo arriba empujaría el panel más abajo que el gap pedido.
-        let ceiling = screen.visibleFrame.maxY - size.height
-        let y = min(max(anchor - size.height, visible.minY), ceiling)
-
-        panel.setFrameOrigin(NSPoint(x: x, y: y))
-        highlightedItem = item
-        item.button?.highlight(true)
-        installCloseMonitors()
-        panel.makeKeyAndOrderFront(nil)
+        presenter?.show(relativeTo: button, item: item)
     }
 
     /// Reconstruye las tarjetas a partir de los snapshots más recientes.
@@ -138,120 +93,17 @@ final class PanelUI: NSObject {
         let appearances: [(String, NSAppearance.Name)] = [("light", .aqua), ("dark", .darkAqua)]
         return try appearances.map { suffix, name in
             let appearance = NSAppearance(named: name)!
-            let root = makeRoot(glass: false, appearance: appearance)
+            let root = PanelChrome.makeRoot(glass: false, appearance: appearance)
             let ui = PanelUI(glass: root)
             ui.populate(providers: providers, snapshots: snapshots)
-            let window = NSWindow(
-                contentRect: .zero,
-                styleMask: .borderless,
-                backing: .buffered,
-                defer: false
-            )
-            window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
-            window.contentView = root
-            root.appearance = appearance
-            root.layoutSubtreeIfNeeded()
-            let size = root.fittingSize
-            window.setContentSize(size)
-            root.layoutSubtreeIfNeeded()
-            let bounds = root.bounds
-            guard let rep = root.bitmapImageRepForCachingDisplay(in: bounds) else {
-                throw QuotaError("No se pudo crear el bitmap del panel")
-            }
-            root.cacheDisplay(in: bounds, to: rep)
-            guard let png = rep.representation(using: .png, properties: [:]) else {
-                throw QuotaError("No se pudo codificar el PNG")
-            }
-            let output = renderURL(from: url, suffix: suffix)
-            try png.write(to: output)
+            let output = PanelChrome.renderURL(from: url, suffix: suffix)
+            let size = try PanelChrome.snapshotPNG(root: root, appearance: appearance, to: output)
             return (output, size)
         }
     }
 
-    private static func renderURL(from url: URL, suffix: String) -> URL {
-        let ext = url.pathExtension.isEmpty ? "png" : url.pathExtension
-        let stem = url.deletingPathExtension().lastPathComponent
-        return url.deletingLastPathComponent()
-            .appendingPathComponent("\(stem)-\(suffix)")
-            .appendingPathExtension(ext)
-    }
-
-    /// Configura las propiedades compartidas por la raíz de vidrio y la opaca de render.
-    ///
-    /// En macOS 26 el vidrio del sistema es `NSGlassEffectView`: es el material que usan Control
-    /// Center y Clima. `NSVisualEffectView` sigue existiendo, pero en Tahoe dibuja un fondo casi
-    /// opaco. La rama antigua queda solo como respaldo para versiones anteriores.
-    private static func makeRoot(glass: Bool, appearance: NSAppearance?) -> NSView {
-        let root: NSView
-        if glass, #available(macOS 26.0, *) {
-            let effect = NSGlassEffectView()
-            effect.style = .regular
-            effect.cornerRadius = cornerRadius
-            root = effect
-        } else if glass {
-            let effect = NSVisualEffectView()
-            effect.material = .menu
-            effect.blendingMode = .behindWindow
-            effect.state = .active
-            effect.wantsLayer = true
-            effect.layer?.cornerRadius = cornerRadius
-            effect.layer?.cornerCurve = .continuous
-            effect.layer?.masksToBounds = true
-            root = effect
-        } else {
-            root = NSView()
-            root.wantsLayer = true
-            root.layer?.cornerRadius = cornerRadius
-            root.layer?.cornerCurve = .continuous
-            root.layer?.masksToBounds = true
-            if let appearance = appearance {
-                root.appearance = appearance
-                appearance.performAsCurrentDrawingAppearance {
-                    root.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-                }
-            }
-        }
-        root.translatesAutoresizingMaskIntoConstraints = false
-        root.widthAnchor.constraint(equalToConstant: panelWidth).isActive = true
-        return root
-    }
-
-    private func configureContent() {
-        content.orientation = .vertical
-        content.spacing = 12
-        content.alignment = .leading
-        content.edgeInsets = NSEdgeInsets(top: 16, left: 18, bottom: 16, right: 18)
-        content.translatesAutoresizingMaskIntoConstraints = false
-        // `NSGlassEffectView` solo garantiza que su `contentView` quede dentro del vidrio: una
-        // subvista suelta no tiene z-order definido y puede terminar debajo del material.
-        if #available(macOS 26.0, *), let effect = glass as? NSGlassEffectView {
-            effect.contentView = content
-        } else {
-            glass.addSubview(content)
-        }
-        NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: glass.leadingAnchor),
-            content.trailingAnchor.constraint(equalTo: glass.trailingAnchor),
-            content.topAnchor.constraint(equalTo: glass.topAnchor),
-            content.bottomAnchor.constraint(equalTo: glass.bottomAnchor)
-        ])
-    }
-
-    private func configurePanel() {
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.level = .popUpMenu
-        panel.isMovableByWindowBackground = false
-        panel.collectionBehavior = [.canJoinAllSpaces, .transient, .fullScreenAuxiliary]
-        panel.animationBehavior = .utilityWindow
-        panel.contentView = glass
-    }
-
     private func layoutPanel() {
-        glass.layoutSubtreeIfNeeded()
-        let size = glass.fittingSize
-        if panel.contentView === glass { panel.setContentSize(size) }
+        presenter?.layout()
     }
 
     private func card(provider: QuotaProvider, snapshot: Snapshot) -> NSView {
@@ -486,39 +338,13 @@ final class PanelUI: NSObject {
         }
     }
 
-    private func separator() -> NSView {
-        let line = NSBox()
-        line.boxType = .separator
-        line.translatesAutoresizingMaskIntoConstraints = false
-        line.widthAnchor.constraint(equalToConstant: PanelUI.rowWidth).isActive = true
-        return line
-    }
+    private func separator() -> NSView { PanelChrome.separator() }
 
-    private func vertical(spacing: CGFloat) -> NSStackView {
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.spacing = spacing
-        stack.alignment = .leading
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.widthAnchor.constraint(equalToConstant: PanelUI.rowWidth).isActive = true
-        return stack
-    }
+    private func vertical(spacing: CGFloat) -> NSStackView { PanelChrome.vertical(spacing: spacing) }
 
-    private func horizontal() -> NSStackView {
-        let stack = NSStackView()
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.widthAnchor.constraint(equalToConstant: PanelUI.rowWidth).isActive = true
-        return stack
-    }
+    private func horizontal() -> NSStackView { PanelChrome.horizontal() }
 
-    private func expander() -> NSView {
-        let view = NSView()
-        view.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        return view
-    }
+    private func expander() -> NSView { PanelChrome.expander() }
 
     private func label(
         _ text: String,
@@ -527,12 +353,7 @@ final class PanelUI: NSObject {
         color: NSColor = .labelColor,
         mono: Bool = false
     ) -> NSTextField {
-        let field = NSTextField(labelWithString: text)
-        field.font = mono
-            ? NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
-            : NSFont.systemFont(ofSize: size, weight: weight)
-        field.textColor = color
-        return field
+        PanelChrome.label(text, size: size, weight: weight, color: color, mono: mono)
     }
 
     private func button(_ title: String, action: Selector) -> NSButton {
@@ -542,62 +363,14 @@ final class PanelUI: NSObject {
         return button
     }
 
-    private func installCloseMonitors() {
-        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) {
-            [weak self] _ in self?.close()
-        }
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) {
-            [weak self] event in
-            guard let self = self else { return event }
-            if event.type == .keyDown, event.keyCode == 53 {
-                self.close()
-                return nil
-            }
-            // Un clic sobre el ítem de la barra NO cierra aquí: lo resuelve la acción del botón,
-            // que alterna. Si cerráramos en el mouseDown, el mouseUp lo volvería a abrir.
-            if let barWindow = self.highlightedItem?.button?.window, event.window === barWindow {
-                return event
-            }
-            if event.window !== self.panel { self.close() }
-            return event
-        }
-        resignObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.didResignKeyNotification,
-            object: panel,
-            queue: .main
-        ) { [weak self] _ in self?.close() }
-    }
-
     /// Indica si el panel está en pantalla, para que el ítem de la barra pueda alternarlo.
-    var isOpen: Bool { panel.isVisible }
-
-    /// Instante del último cierre. Un clic en la barra puede quitarle el foco al panel y cerrarlo
-    /// antes de que llegue el `mouseUp`; sin esta marca ese clic lo reabriría en vez de cerrarlo.
-    private(set) var lastClosedAt: Date?
+    var isOpen: Bool { presenter?.isOpen ?? false }
 
     /// Indica si el panel se acaba de cerrar por el clic que está en curso.
-    var closedByCurrentClick: Bool {
-        guard let lastClosedAt = lastClosedAt else { return false }
-        return Date().timeIntervalSince(lastClosedAt) < 0.25
-    }
+    var closedByCurrentClick: Bool { presenter?.closedByCurrentClick ?? false }
 
     /// Cierra el panel desde fuera de la clase.
-    func dismiss() { close() }
-
-    private func close() {
-        if panel.isVisible { lastClosedAt = Date() }
-        panel.orderOut(nil)
-        highlightedItem?.button?.highlight(false)
-        highlightedItem = nil
-        if let globalMonitor = globalMonitor { NSEvent.removeMonitor(globalMonitor) }
-        if let localMonitor = localMonitor { NSEvent.removeMonitor(localMonitor) }
-        if let resignObserver = resignObserver {
-            NotificationCenter.default.removeObserver(resignObserver)
-        }
-        globalMonitor = nil
-        localMonitor = nil
-        resignObserver = nil
-    }
+    func dismiss() { presenter?.dismiss() }
 
     func menu() -> NSMenu {
         let menu = NSMenu()
