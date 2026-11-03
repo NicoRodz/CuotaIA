@@ -8,10 +8,19 @@ enum SystemStatsCLI {
             return once(json: args.contains("--json"))
         case "--stats-render":
             guard args.count >= 2 else {
-                fputs("uso: --stats-render <png> [--simulate] [--cpu]\n", stderr)
+                fputs("uso: --stats-render <png> [--simulate [--temp <°C>]] [--cpu]\n", stderr)
                 return 2
             }
-            return render(args[1], simulate: args.contains("--simulate"), sort: args.contains("--cpu") ? .cpu : .memory)
+            let temp = args.firstIndex(of: "--temp").flatMap { index in
+                args.indices.contains(index + 1) ? Double(args[index + 1]) : nil
+            }
+            return render(args[1], simulate: args.contains("--simulate"), sort: args.contains("--cpu") ? .cpu : .memory, temperature: temp)
+        case "--stats-bar-render":
+            guard args.count >= 2 else {
+                fputs("uso: --stats-bar-render <png>\n", stderr)
+                return 2
+            }
+            return renderBar(args[1])
         case "--stats-sensors":
             return sensors()
         case "--stats-demo":
@@ -141,7 +150,7 @@ enum SystemStatsCLI {
             date: Date(timeIntervalSince1970: 0),
             temperature: TemperatureReading(celsius: 92.4, source: .soc, sensorCount: 24, hottestSensor: "PMU tdie1"),
             processes: [
-                ProcessUsage(pid: 501, name: "Google Chrome Helper", footprint: UInt64(2.4 * Double(gib)), cpuPercent: 34),
+                ProcessUsage(pid: 501, name: "Google Chrome Helper (Renderer) de una pestaña con nombre larguísimo", footprint: UInt64(2.4 * Double(gib)), cpuPercent: 34),
                 ProcessUsage(pid: 502, name: "Xcode", footprint: UInt64(1.9 * Double(gib)), cpuPercent: 62),
                 ProcessUsage(pid: 503, name: "claude", footprint: UInt64(1.1 * Double(gib)), cpuPercent: 8.4),
                 ProcessUsage(pid: 504, name: "WindowServer", footprint: 910 * 1_048_576, cpuPercent: 19),
@@ -162,13 +171,15 @@ enum SystemStatsCLI {
         return (snapshot, history)
     }
 
-    private static func render(_ path: String, simulate: Bool, sort: SystemStatsSpec.ProcessSort) -> Int32 {
+    private static func render(_ path: String, simulate: Bool, sort: SystemStatsSpec.ProcessSort,
+                               temperature: Double? = nil) -> Int32 {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        let snapshot: SystemSnapshot
+        var snapshot: SystemSnapshot
         var history = SystemHistory()
         if simulate {
             (snapshot, history) = fixture()
+            if let celsius = temperature { snapshot.temperature?.celsius = celsius }
         } else {
             let sampler = SystemSampler()
             _ = sampler.sample(includeProcesses: true)
@@ -190,6 +201,67 @@ enum SystemStatsCLI {
             fputs("render error: \(error)\n", stderr)
             return 1
         }
+    }
+
+    /// Escenarios de la barra de menú: (rótulo, RAM %, swap %, SoC °C).
+    static let barScenarios: [(String, Double, Double, Double)] = [
+        ("normal", 62, 40, 55),
+        ("temp warn", 78, 86, 92),
+        ("temp crit", 78, 86, 103),
+        ("todo crit", 96, 93, 104)
+    ]
+
+    /// Dibuja el texto de la barra sobre fondos de barra clara y oscura (un PNG por apariencia).
+    private static func renderBar(_ path: String) -> Int32 {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let gib: UInt64 = 1_073_741_824
+        let rowHeight: CGFloat = 28
+        let width: CGFloat = 230
+        let appearances: [(String, NSAppearance.Name, NSColor)] = [
+            ("light", .aqua, NSColor(srgbRed: 0.90, green: 0.90, blue: 0.91, alpha: 1)),
+            ("dark", .darkAqua, NSColor(srgbRed: 0.16, green: 0.16, blue: 0.17, alpha: 1))
+        ]
+        for (suffix, name, background) in appearances {
+            let appearance = NSAppearance(named: name)!
+            let height = rowHeight * CGFloat(barScenarios.count)
+            guard let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: Int(width) * 2, pixelsHigh: Int(height) * 2,
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+            ) else { return 1 }
+            rep.size = NSSize(width: width, height: height)
+            guard let context = NSGraphicsContext(bitmapImageRep: rep) else { return 1 }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = context
+            appearance.performAsCurrentDrawingAppearance {
+                background.setFill()
+                NSRect(x: 0, y: 0, width: width, height: height).fill()
+                for (index, scenario) in barScenarios.enumerated() {
+                    let total = 24 * gib
+                    let snapshot = SystemSnapshot(
+                        memory: MemoryComposition(total: total, app: UInt64(scenario.1 / 100 * Double(total)), wired: 0, compressed: 0),
+                        pressureLevel: 1,
+                        swap: SwapUsage(total: 10 * gib, used: UInt64(scenario.2 / 100 * Double(10 * gib))),
+                        cpuPercent: nil, cores: [], coreKinds: [], gpu: nil,
+                        date: Date(timeIntervalSince1970: 0),
+                        temperature: TemperatureReading(celsius: scenario.3, source: .soc, sensorCount: 24, hottestSensor: nil)
+                    )
+                    let text = BarPalette.title(snapshot)
+                    let y = height - rowHeight * CGFloat(index + 1)
+                    text.draw(at: NSPoint(x: 10, y: y + (rowHeight - text.size().height) / 2))
+                }
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            guard let png = rep.representation(using: .png, properties: [:]) else { return 1 }
+            let url = PanelChrome.renderURL(from: URL(fileURLWithPath: path), suffix: suffix)
+            do { try png.write(to: url) } catch { fputs("render error: \(error)\n", stderr); return 1 }
+            print("\(url.path) \(Int(width))x\(Int(height)) pt")
+        }
+        for scenario in barScenarios {
+            print("  \(scenario.0): ramPct=\(scenario.1) swapPct=\(scenario.2) soc=\(scenario.3)")
+        }
+        return 0
     }
 
     /// Abre el panel real sin clic; con ruta, captura la pantalla y sale a los 4 s.

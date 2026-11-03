@@ -47,6 +47,8 @@ enum SystemStatsSelfTest {
         timeAxis()
         processes()
         alertDelivery()
+        swapAndBar()
+        processColumns()
         panelHeight()
         print("selftest: \(passed) ok, \(failed) fallas")
         return failed == 0 ? 0 : 1
@@ -93,7 +95,20 @@ enum SystemStatsSelfTest {
         check("alerta swap: sigue crítico no repite", !gate.evaluate(.swap, value: 95, now: at(2)))
         check("alerta swap: 76% (sobre el rearme) no rearma", { _ = gate.evaluate(.swap, value: 76, now: at(3)); return !gate.evaluate(.swap, value: 92, now: at(40)) }())
         check("alerta swap: bajo 75% rearma", !gate.evaluate(.swap, value: 70, now: at(41)))
-        check("alerta swap: nueva entrada dentro de 30 min se silencia", !gate.evaluate(.swap, value: 92, now: at(20)))
+        // Tiempos siempre crecientes. Último aviso en at(1); entrar de nuevo a los 41 min ya pasó el intervalo.
+        check("alerta swap: reentrada pasado el intervalo dispara", gate.evaluate(.swap, value: 92, now: at(42)))
+        _ = gate.evaluate(.swap, value: 60, now: at(43))
+        check("alerta swap: nueva entrada dentro de 30 min se silencia", !gate.evaluate(.swap, value: 92, now: at(50)))
+        check("alerta swap: silenciada sigue callada dentro del intervalo", !gate.evaluate(.swap, value: 93, now: at(60)))
+        check("alerta swap: silenciada avisa en el primer tick pasados 30 min", gate.evaluate(.swap, value: 93, now: at(73)))
+        check("alerta swap: y luego no repite", !gate.evaluate(.swap, value: 93, now: at(74)))
+        var gateSilenced = SystemAlertGate()
+        _ = gateSilenced.evaluate(.swap, value: 95, now: at(0))
+        _ = gateSilenced.evaluate(.swap, value: 60, now: at(1))
+        check("alerta swap: entrada silenciada no avisa", !gateSilenced.evaluate(.swap, value: 95, now: at(5)))
+        _ = gateSilenced.evaluate(.swap, value: 85, now: at(10))
+        check("alerta swap: silenciada que baja a zona media y vuelve avisa pasado el intervalo",
+              gateSilenced.evaluate(.swap, value: 95, now: at(31)))
         // Rearme tras silencio y pasado el intervalo.
         var gate2 = SystemAlertGate()
         _ = gate2.evaluate(.swap, value: 95, now: at(0))
@@ -111,6 +126,113 @@ enum SystemStatsSelfTest {
         var gate5 = SystemAlertGate()
         check("alertas: cada tipo tiene su propio estado",
               gate5.evaluate(.swap, value: 95, now: at(0)) && gate5.evaluate(.pressure, value: 4, now: at(0)))
+    }
+
+    /// Snapshot con swap, RAM y SoC explícitos (los bytes de swap en GiB).
+    private static func system(ram: Double = 50, swapGB: Double, swapTotalGB: Double, celsius: Double? = nil,
+                               source: TemperatureReading.Source = .soc, pressure: Int = 1) -> SystemSnapshot {
+        var shot = snapshot(ram: ram, pressure: pressure)
+        shot.swap = SwapUsage(total: UInt64(swapTotalGB * Double(gib)), used: UInt64(swapGB * Double(gib)))
+        shot.temperature = celsius.map { TemperatureReading(celsius: $0, source: source, sensorCount: 1, hottestSensor: nil) }
+        return shot
+    }
+
+    private static func swapAndBar() {
+        // Swap: manda el porcentaje; el absoluto >= 10 GB solo sube a warn.
+        check("swap: 9 GB de 10 (90%) es warn por porcentaje", SystemStatsSpec.swapLevel(system(swapGB: 9, swapTotalGB: 10)) == .warn)
+        check("swap: 9,5 GB de 10 (95%) es crit", SystemStatsSpec.swapLevel(system(swapGB: 9.5, swapTotalGB: 10)) == .crit)
+        check("swap: 10 GB de 40 (25%) escala a warn por absoluto", SystemStatsSpec.swapLevel(system(swapGB: 10, swapTotalGB: 40)) == .warn)
+        check("swap: 9,9 GB de 40 (25%) sigue ok", SystemStatsSpec.swapLevel(system(swapGB: 9.9, swapTotalGB: 40)) == .ok)
+        check("swap: absoluto enorme con % bajo nunca es crit", SystemStatsSpec.swapLevel(system(swapGB: 30, swapTotalGB: 100)) == .warn)
+        check("swap: 6 GB de 8 (75%) es ok", SystemStatsSpec.swapLevel(system(swapGB: 6, swapTotalGB: 8)) == .ok)
+        var gate = SystemAlertGate()
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        check("swap: alerta por % ignora el absoluto (12 GB de 40 no avisa)",
+              SystemStatsSpec.alerts(system(swapGB: 12, swapTotalGB: 40), gate: &gate, now: t0).isEmpty)
+        check("swap: alerta por % sí avisa (9,5 de 10)",
+              SystemStatsSpec.alerts(system(swapGB: 9.5, swapTotalGB: 10), gate: &gate, now: t0).map { $0.kind } == [.swap])
+        // Texto: absoluto + relativo en panel y tooltip.
+        check("swap: texto absoluto y relativo", SystemStatsSpec.swapText(SwapUsage(total: 10 * gib, used: UInt64(9.1 * Double(gib)))) == "9,1 de 10 GB · 91%")
+        let tip = SystemStatsSpec.barTooltip(system(ram: 88, swapGB: 9.1, swapTotalGB: 10, celsius: 92))
+        check("tooltip: RAM y swap con GB y %", tip.contains("RAM: 88,0 de 100 GB · 88%") && tip.contains("Swap: 9,1 de 10 GB · 91%"), tip)
+        check("tooltip: incluye la temperatura del SoC", tip.contains("SoC: 92 °C"), tip)
+        // Barra: temperatura solo con SoC >= warn.
+        func text(_ celsius: Double?, source: TemperatureReading.Source = .soc) -> String {
+            SystemStatsSpec.barText(system(ram: 78, swapGB: 8.6, swapTotalGB: 10, celsius: celsius, source: source))
+        }
+        check("barra: sin lectura no muestra temperatura", text(nil) == "RAM 78% · SW 86%", text(nil))
+        check("barra: SoC 90 (ok) no muestra temperatura", text(90) == "RAM 78% · SW 86%", text(90))
+        check("barra: SoC 92 (warn) agrega 92°", text(92) == "RAM 78% · SW 86% · 92°", text(92))
+        check("barra: SoC 103 (crit) agrega 103°", text(103) == "RAM 78% · SW 86% · 103°", text(103))
+        check("barra: la batería nunca agrega temperatura", text(120, source: .battery) == "RAM 78% · SW 86%", text(120, source: .battery))
+        // Cada segmento con su propio nivel.
+        let mixed = SystemStatsSpec.barSegments(system(ram: 40, swapGB: 9.5, swapTotalGB: 10, celsius: 95))
+        check("barra: niveles por segmento (RAM ok, swap crit, temp warn)",
+              mixed.map { $0.level } == [.ok, .crit, .warn] && mixed.map { $0.kind } == [.ram, .swap, .temperature],
+              "\(mixed)")
+        let pressured = SystemStatsSpec.barSegments(system(ram: 40, swapGB: 1, swapTotalGB: 10, pressure: 4))
+        check("barra: la presión crítica tiñe el segmento de RAM, no el de swap",
+              pressured.map { $0.level } == [.crit, .ok], "\(pressured)")
+        // Paleta: la temperatura tiene tonos propios, distintos de la memoria, y todos cambian con la apariencia.
+        func segment(_ kind: SystemStatsSpec.BarSegment.Kind, _ level: StatLevel) -> SystemStatsSpec.BarSegment {
+            SystemStatsSpec.BarSegment(kind: kind, text: "", level: level)
+        }
+        func rgb(_ color: NSColor, _ name: NSAppearance.Name) -> [CGFloat] {
+            var out: [CGFloat] = []
+            NSAppearance(named: name)!.performAsCurrentDrawingAppearance {
+                let c = color.usingColorSpace(.sRGB)!
+                out = [c.redComponent, c.greenComponent, c.blueComponent]
+            }
+            return out
+        }
+        let tempWarn = BarPalette.color(segment(.temperature, .warn))
+        let tempCrit = BarPalette.color(segment(.temperature, .crit))
+        let memWarn = BarPalette.color(segment(.swap, .warn))
+        let memCrit = BarPalette.color(segment(.ram, .crit))
+        check("paleta: memoria warn/crit y temperatura warn/crit son cuatro tonos distintos",
+              Set([tempWarn, tempCrit, memWarn, memCrit].map { rgb($0, .aqua).description }).count == 4)
+        check("paleta: temperatura warn es amarillo (R y G altos, B bajo) en claro y oscuro",
+              [NSAppearance.Name.aqua, .darkAqua].allSatisfy { let c = rgb(tempWarn, $0); return c[0] > 0.6 && c[1] > 0.45 && c[2] < 0.1 })
+        check("paleta: temperatura crit es magenta (R y B altos, G bajo) en claro y oscuro",
+              [NSAppearance.Name.aqua, .darkAqua].allSatisfy { let c = rgb(tempCrit, $0); return c[0] > 0.7 && c[2] > 0.45 && c[1] < 0.4 })
+        check("paleta: memoria warn/crit se mantiene naranjo/rojo",
+              rgb(memWarn, .darkAqua)[0] > 0.9 && rgb(memWarn, .darkAqua)[1] > 0.4 && rgb(memCrit, .darkAqua)[0] > 0.9 && rgb(memCrit, .darkAqua)[1] < 0.4)
+        check("paleta: el tono claro es más oscuro que el oscuro (contraste en barra clara)",
+              [tempWarn, tempCrit, memWarn, memCrit].allSatisfy { rgb($0, .aqua).reduce(0, +) < rgb($0, .darkAqua).reduce(0, +) })
+        check("paleta: segmento ok usa el color de etiqueta", BarPalette.color(segment(.swap, .ok)) == NSColor.labelColor)
+        let title = BarPalette.title(system(ram: 78, swapGB: 9.5, swapTotalGB: 10, celsius: 103))
+        var seen: [String: NSColor] = [:]
+        title.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: title.length)) { value, range, _ in
+            if let color = value as? NSColor { seen[(title.string as NSString).substring(with: range)] = color }
+        }
+        check("barra: cada segmento del título lleva su color", seen["103°"] == tempCrit && seen["SW 95%"] == memCrit && seen["RAM 78% · "] == NSColor.labelColor,
+              "\(seen.keys.sorted())")
+    }
+
+    /// Columnas fijas de la fila de procesos: un nombre largo no mueve la barra ni el valor.
+    private static func processColumns() {
+        func frames(_ name: String, _ value: String) -> (CGRect, CGRect, CGRect, CGFloat) {
+            let row = ProcessRowView()
+            row.appearance = NSAppearance(named: .aqua)
+            row.set(SystemStatsSpec.ProcessRow(name: name, value: value, fraction: 0.5), animated: false)
+            row.layoutSubtreeIfNeeded()
+            let views = row.arrangedSubviews
+            return (views[0].frame, views[1].frame, views[2].frame, row.fittingSize.width)
+        }
+        let short = frames("Xcode", "910 MB")
+        let long = frames("Google Chrome Helper (Renderer) de una pestaña con nombre larguísimo", "2,4 GB")
+        check("procesos: la barra queda en la misma columna con nombre corto o largo", short.1.minX == long.1.minX && short.1.width == 44,
+              "\(short.1) vs \(long.1)")
+        check("procesos: el valor queda en la misma columna", short.2 == long.2 && abs(short.2.width - 66) < 0.01, "\(short.2) vs \(long.2)")
+        check("procesos: la fila mantiene el ancho del panel con un nombre largo", long.3 == PanelChrome.rowWidth, "\(long.3)")
+        check("procesos: el nombre largo no pasa de su columna", abs(long.0.width - (ProcessRowView.nameWidth + 4)) < 0.01 && long.0.minX <= 0, "\(long.0)")
+        let row = ProcessRowView()
+        row.set(SystemStatsSpec.ProcessRow(name: "x", value: "1 MB", fraction: 1), animated: false)
+        let nameField = row.arrangedSubviews[0] as? NSTextField
+        check("procesos: nombre alineado a la izquierda y truncado con …",
+              nameField?.lineBreakMode == .byTruncatingTail && nameField?.alignment == .left)
+        let valueField = row.arrangedSubviews[2] as? NSTextField
+        check("procesos: valor alineado a la derecha", valueField?.alignment == .right)
     }
 
     private static func cpu() {
@@ -191,7 +313,7 @@ enum SystemStatsSelfTest {
         check("panel: conteo P/E", panel.performanceCount == 4 && panel.efficiencyCount == 6)
         check("panel: el primer núcleo mostrado es el id 6 (0,88)", panel.cpuCores.first?.fraction == 0.88)
         check("panel: segmentos suman 1", abs(panel.segments.map { $0.fraction }.reduce(0, +) - 1) < 1e-9)
-        check("panel: texto de swap", panel.swapText == "9,1 de 10 GB", panel.swapText)
+        check("panel: texto de swap", panel.swapText == "9,1 de 10 GB · 91%", panel.swapText)
         check("panel: presión advertencia", panel.pressureText == "Presión alta" && panel.pressureLevel == .warn)
         let first = SystemStatsSpec.panel(snapshot())
         check("panel: sin CPU muestra guion", first.cpuHeadline == "—" && first.gpuHeadline == "—")

@@ -236,6 +236,13 @@ final class ChipView: NSView {
 
 /// Fila de la lista de procesos: nombre, barra relativa al primero y valor.
 final class ProcessRowView: NSStackView {
+    /// Columnas fijas: la barra y el valor tienen ancho propio y el nombre ocupa el resto, a la
+    /// izquierda y truncado con "…", de modo que ningún nombre largo desplaza las otras dos.
+    static let barWidth: CGFloat = 44
+    static let valueWidth: CGFloat = 62
+    static let columnSpacing: CGFloat = 8
+    static let nameWidth = PanelChrome.rowWidth - barWidth - valueWidth - columnSpacing * 2
+
     private let name = PanelChrome.label("", size: 12)
     private let bar = LevelBar()
     private let value = PanelChrome.label("", size: 12, color: .secondaryLabelColor, mono: true)
@@ -244,21 +251,29 @@ final class ProcessRowView: NSStackView {
         super.init(frame: .zero)
         orientation = .horizontal
         alignment = .centerY
-        spacing = 8
+        spacing = ProcessRowView.columnSpacing
+        distribution = .fill
         translatesAutoresizingMaskIntoConstraints = false
         widthAnchor.constraint(equalToConstant: PanelChrome.rowWidth).isActive = true
         name.lineBreakMode = .byTruncatingTail
-        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        name.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        bar.setContentHuggingPriority(.required, for: .horizontal)
-        value.setContentHuggingPriority(.required, for: .horizontal)
+        name.maximumNumberOfLines = 1
+        name.alignment = .left
+        name.translatesAutoresizingMaskIntoConstraints = false
         bar.translatesAutoresizingMaskIntoConstraints = false
         value.alignment = .right
+        value.lineBreakMode = .byClipping
         value.translatesAutoresizingMaskIntoConstraints = false
+        for view in [name, bar, value] {
+            view.setContentHuggingPriority(.required, for: .horizontal)
+            view.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        // El ancho del nombre es fijo pero cede ante el contenido solo hasta truncar.
+        name.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         NSLayoutConstraint.activate([
-            bar.widthAnchor.constraint(equalToConstant: 44),
+            name.widthAnchor.constraint(equalToConstant: ProcessRowView.nameWidth),
+            bar.widthAnchor.constraint(equalToConstant: ProcessRowView.barWidth),
             bar.heightAnchor.constraint(equalToConstant: 4),
-            value.widthAnchor.constraint(equalToConstant: 62)
+            value.widthAnchor.constraint(equalToConstant: ProcessRowView.valueWidth)
         ])
         addArrangedSubview(name)
         addArrangedSubview(bar)
@@ -272,7 +287,7 @@ final class ProcessRowView: NSStackView {
         name.stringValue = row.name
         name.textColor = .labelColor
         value.stringValue = row.value
-        bar.isHidden = false
+        bar.alphaValue = 1
         bar.set([CGFloat(row.fraction)], animated: animated)
     }
 
@@ -290,6 +305,62 @@ final class ProcessRowView: NSStackView {
         name.stringValue = text
         name.textColor = .secondaryLabelColor
         value.stringValue = ""
-        bar.isHidden = true
+        // Invisible pero presente: ocultarla sacaría la columna del stack y movería el valor.
+        bar.alphaValue = 0
+    }
+}
+
+/// Colores del texto de la barra de menú. La memoria (RAM y swap) usa naranjo/rojo; la temperatura
+/// tiene paleta propia (amarillo/magenta) para no confundirse con ella. Cada tono es dinámico:
+/// más oscuro sobre barra clara y más vivo sobre barra oscura, para que siempre se lea.
+enum BarPalette {
+    private static func dynamic(light: NSColor, dark: NSColor) -> NSColor {
+        NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+        }
+    }
+
+    static let temperatureWarn = dynamic(
+        light: NSColor(srgbRed: 0.69, green: 0.50, blue: 0.00, alpha: 1),
+        dark: NSColor(srgbRed: 1.00, green: 0.84, blue: 0.04, alpha: 1)
+    )
+    static let temperatureCrit = dynamic(
+        light: NSColor(srgbRed: 0.78, green: 0.08, blue: 0.52, alpha: 1),
+        dark: NSColor(srgbRed: 1.00, green: 0.36, blue: 0.80, alpha: 1)
+    )
+    static let memoryWarn = dynamic(
+        light: NSColor(srgbRed: 0.82, green: 0.38, blue: 0.00, alpha: 1),
+        dark: NSColor.systemOrange
+    )
+    static let memoryCrit = dynamic(
+        light: NSColor(srgbRed: 0.80, green: 0.12, blue: 0.10, alpha: 1),
+        dark: NSColor(srgbRed: 1.00, green: 0.31, blue: 0.27, alpha: 1)
+    )
+
+    static func color(_ segment: SystemStatsSpec.BarSegment) -> NSColor {
+        switch (segment.kind, segment.level) {
+        case (_, .ok): return .labelColor
+        case (.temperature, .warn): return temperatureWarn
+        case (.temperature, .crit): return temperatureCrit
+        case (_, .warn): return memoryWarn
+        case (_, .crit): return memoryCrit
+        }
+    }
+
+    /// Texto de la barra: cada segmento con su color; los separadores, en el tono neutro.
+    static func title(_ snapshot: SystemSnapshot) -> NSAttributedString {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        let result = NSMutableAttributedString(string: " ", attributes: [.font: font])
+        for (index, segment) in SystemStatsSpec.barSegments(snapshot).enumerated() {
+            if index > 0 {
+                result.append(NSAttributedString(
+                    string: " · ", attributes: [.font: font, .foregroundColor: NSColor.labelColor]
+                ))
+            }
+            result.append(NSAttributedString(
+                string: segment.text, attributes: [.font: font, .foregroundColor: color(segment)]
+            ))
+        }
+        return result
     }
 }

@@ -30,6 +30,11 @@ final class SystemStatsController: NSObject {
             self?.schedule(SystemStatsController.closedInterval)
         }
 
+        // Tras dormir, el cliente IOHID de temperatura queda sin servicios vivos: se recrea al despertar.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil
+        )
+
         // Muestra base: la CPU necesita dos lecturas para tener delta.
         snapshot = sampler.sample()
         schedule(SystemStatsController.closedInterval)
@@ -56,19 +61,8 @@ final class SystemStatsController: NSObject {
     }
 
     private func updateTitle(_ snapshot: SystemSnapshot) {
-        var attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular),
-            .foregroundColor: NSColor.labelColor
-        ]
-        switch SystemStatsSpec.worstLevel(snapshot) {
-        case .ok: break
-        case .warn: attributes[.foregroundColor] = NSColor.systemOrange
-        case .crit: attributes[.foregroundColor] = NSColor.systemRed
-        }
-        item.button?.attributedTitle = NSAttributedString(
-            string: " " + SystemStatsSpec.barText(snapshot),
-            attributes: attributes
-        )
+        item.button?.attributedTitle = BarPalette.title(snapshot)
+        item.button?.toolTip = SystemStatsSpec.barTooltip(snapshot)
     }
 
     /// Abre el panel sin pasar por el clic, para inspeccionarlo desde la línea de comandos.
@@ -100,6 +94,8 @@ final class SystemStatsController: NSObject {
         }
         openPanel()
     }
+
+    @objc private func didWake() { sampler.reconnectSensors() }
 
     @objc private func openActivityMonitor() {
         NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app"))

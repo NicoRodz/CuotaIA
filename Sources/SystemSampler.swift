@@ -109,8 +109,12 @@ final class SystemSampler {
     private let processSampler = ProcessSampler()
 
     init() {
-        kinds = SystemSampler.coreKinds(count: SystemSampler.cpuCount())
+        // Los tipos se indexan con los mismos núcleos que devuelve `readTicks`, no con `hw.ncpu`.
+        kinds = SystemSampler.coreKinds(count: SystemSampler.readTicks().count)
     }
+
+    /// Recrea el cliente IOHID (al despertar de reposo).
+    func reconnectSensors() { sensors.reconnect() }
 
     /// Olvida la base de CPU por proceso (al cerrar el panel).
     func resetProcessBaseline() { processSampler.reset() }
@@ -176,10 +180,6 @@ final class SystemSampler {
     }
 
     // MARK: CPU
-
-    static func cpuCount() -> Int {
-        Int(sysctlValue("hw.ncpu", as: Int32.self) ?? 0)
-    }
 
     static func readTicks() -> [CoreTicks] {
         var count: natural_t = 0

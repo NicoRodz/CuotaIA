@@ -204,7 +204,14 @@ final class PanelPresenter {
     func layout() {
         glass.layoutSubtreeIfNeeded()
         let size = glass.fittingSize
-        if panel.contentView === glass { panel.setContentSize(size) }
+        guard panel.contentView === glass else { return }
+        // El techo queda fijo: `setContentSize` ancla la esquina inferior y el panel saltaría
+        // sobre la barra de menús al cambiar de alto.
+        let top = panel.frame.maxY
+        panel.setContentSize(size)
+        var origin = panel.frame.origin
+        origin.y = top - panel.frame.height
+        panel.setFrameOrigin(origin)
     }
 
     /// Abre el panel centrado y separado del botón de la barra de estado.

@@ -52,7 +52,20 @@ final class TemperatureSensors {
     private var copyEvent: CopyEventFn?
     private var floatValue: FloatValueFn?
 
-    init() {
+    init() { connect() }
+
+    /// Tras dormir el Mac el cliente IOHID queda con servicios muertos y `copyEvent` deja de dar
+    /// lecturas: se descarta y se crea de nuevo (también se llama al despertar).
+    func reconnect() {
+        client = nil
+        services = []
+        names = []
+        copyEvent = nil
+        floatValue = nil
+        connect()
+    }
+
+    private func connect() {
         guard let handle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW),
               let create = TemperatureSensors.symbol(handle, "IOHIDEventSystemClientCreate", CreateFn.self),
               let setMatching = TemperatureSensors.symbol(handle, "IOHIDEventSystemClientSetMatching", SetMatchingFn.self),

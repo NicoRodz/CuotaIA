@@ -14,6 +14,8 @@ enum SystemThresholds {
     static let swapWarn = 80.0
     static let swapCrit = 90.0
     static let swapRearm = 75.0
+    /// Swap absoluto desde el que el nivel sube a warn aunque el porcentaje sea bajo (nunca a crit).
+    static let swapWarnBytes: UInt64 = 10 * 1_073_741_824
     static let ramWarn = 85.0
     static let ramCrit = 95.0
     /// `kern.memorystatus_vm_pressure_level`: 2 = advertencia, 4 = crítica.
@@ -38,8 +40,12 @@ enum SystemStatsSpec {
         level(percent: snapshot.memory.usedPercent, warn: SystemThresholds.ramWarn, crit: SystemThresholds.ramCrit)
     }
 
+    /// Manda el porcentaje (80/90). Un swap absoluto de 10 GB o más escala a warn, nunca a crit:
+    /// la alerta y el crítico siguen siendo solo por porcentaje.
     static func swapLevel(_ snapshot: SystemSnapshot) -> StatLevel {
-        level(percent: snapshot.swap.percent, warn: SystemThresholds.swapWarn, crit: SystemThresholds.swapCrit)
+        let byPercent = level(percent: snapshot.swap.percent, warn: SystemThresholds.swapWarn, crit: SystemThresholds.swapCrit)
+        let byBytes: StatLevel = snapshot.swap.used >= SystemThresholds.swapWarnBytes ? .warn : .ok
+        return max(byPercent, byBytes)
     }
 
     static func pressureLevel(_ snapshot: SystemSnapshot) -> StatLevel {
@@ -54,14 +60,54 @@ enum SystemStatsSpec {
         return level(percent: reading.celsius, warn: SystemThresholds.tempWarn, crit: SystemThresholds.tempCrit)
     }
 
-    /// Peor nivel entre RAM, swap y presión: es el que pinta el texto de la barra.
+    /// Peor nivel entre RAM, swap y presión.
     static func worstLevel(_ snapshot: SystemSnapshot) -> StatLevel {
         max(ramLevel(snapshot), swapLevel(snapshot), pressureLevel(snapshot))
     }
 
-    /// `RAM 78% · SW 86%`
+    /// Un tramo del texto de la barra, con el nivel que decide su color.
+    struct BarSegment: Equatable {
+        enum Kind: String { case ram, swap, temperature }
+        var kind: Kind
+        var text: String
+        var level: StatLevel
+    }
+
+    /// `RAM 78%`, `SW 86%` y, solo si el SoC está en warn o peor, `92°`. La presión de memoria
+    /// tiñe el segmento de RAM (es la señal real de la memoria); el swap y la temperatura, el suyo.
+    static func barSegments(_ snapshot: SystemSnapshot) -> [BarSegment] {
+        var result = [
+            BarSegment(kind: .ram, text: "RAM \(Int(snapshot.memory.usedPercent.rounded()))%",
+                       level: max(ramLevel(snapshot), pressureLevel(snapshot))),
+            BarSegment(kind: .swap, text: "SW \(Int(snapshot.swap.percent.rounded()))%", level: swapLevel(snapshot))
+        ]
+        let temperature = temperatureLevel(snapshot)
+        if temperature >= .warn, let reading = snapshot.temperature {
+            result.append(BarSegment(kind: .temperature, text: "\(Int(reading.celsius.rounded()))°", level: temperature))
+        }
+        return result
+    }
+
+    /// `RAM 78% · SW 86%` (+ ` · 92°` con el SoC caliente)
     static func barText(_ snapshot: SystemSnapshot) -> String {
-        "RAM \(Int(snapshot.memory.usedPercent.rounded()))% · SW \(Int(snapshot.swap.percent.rounded()))%"
+        barSegments(snapshot).map { $0.text }.joined(separator: " · ")
+    }
+
+    /// Tooltip de la barra: siempre absoluto y relativo.
+    static func barTooltip(_ snapshot: SystemSnapshot) -> String {
+        var lines = [
+            "RAM: \(gigabytes(snapshot.memory.used)) de \(gigabytes(snapshot.memory.total, trimWhole: true)) GB · \(percentText(snapshot.memory.usedPercent))",
+            "Swap: \(swapText(snapshot.swap))"
+        ]
+        if let reading = snapshot.temperature {
+            lines.append("\(reading.source == .soc ? "SoC" : "Batería"): \(temperatureText(reading.celsius))")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// `9,1 de 10 GB · 91%`
+    static func swapText(_ swap: SwapUsage) -> String {
+        "\(gigabytes(swap.used)) de \(gigabytes(swap.total, trimWhole: true)) GB · \(percentText(swap.percent))"
     }
 
     // MARK: Formato
@@ -191,7 +237,7 @@ enum SystemStatsSpec {
             pressureText: pressure,
             pressureLevel: pressureLevel(snapshot),
             ramLevel: ramLevel(snapshot),
-            swapText: "\(gigabytes(snapshot.swap.used)) de \(gigabytes(snapshot.swap.total, trimWhole: true)) GB",
+            swapText: swapText(snapshot.swap),
             swapFraction: min(1, snapshot.swap.percent / 100),
             swapLevel: swapLevel(snapshot),
             cpuHeadline: snapshot.cpuPercent.map(percentText) ?? "—",
@@ -235,11 +281,12 @@ struct SystemAlertGate {
             return false
         }
         guard value > enter, state.armed else { return false }
-        // Entrar en crítico gasta el armado aunque el intervalo mínimo silencie este aviso.
-        state.armed = false
+        // El armado se gasta solo al notificar: una entrada silenciada por el intervalo mínimo
+        // queda pendiente y avisa en el primer tick pasados los 30 min si sigue en crítico.
         if let last = state.lastSent, now.timeIntervalSince(last) < SystemThresholds.alertInterval {
             return false
         }
+        state.armed = false
         state.lastSent = now
         return true
     }
