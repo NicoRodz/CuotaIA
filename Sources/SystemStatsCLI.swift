@@ -8,10 +8,12 @@ enum SystemStatsCLI {
             return once(json: args.contains("--json"))
         case "--stats-render":
             guard args.count >= 2 else {
-                fputs("uso: --stats-render <png> [--simulate]\n", stderr)
+                fputs("uso: --stats-render <png> [--simulate] [--cpu]\n", stderr)
                 return 2
             }
-            return render(args[1], simulate: args.contains("--simulate"))
+            return render(args[1], simulate: args.contains("--simulate"), sort: args.contains("--cpu") ? .cpu : .memory)
+        case "--stats-sensors":
+            return sensors()
         case "--stats-demo":
             demo(shot: args.count > 1 ? args[1] : nil)
             return 0
@@ -26,9 +28,29 @@ enum SystemStatsCLI {
     /// Dos lecturas separadas por un segundo, para tener delta de CPU.
     private static func realSnapshot() -> SystemSnapshot {
         let sampler = SystemSampler()
-        _ = sampler.sample()
+        _ = sampler.sample(includeProcesses: true)
         Thread.sleep(forTimeInterval: 1)
-        return sampler.sample()
+        return sampler.sample(includeProcesses: true)
+    }
+
+    /// Spike de temperatura: lista cada sensor HID (page 0xff00 usage 5) y qué se elige como SoC.
+    private static func sensors() -> Int32 {
+        let readings = SystemSampler().rawSensors()
+        print("sensores HID: \(readings.count)")
+        for reading in readings.sorted(by: { $0.name < $1.name }) {
+            let counted = TemperatureReading.soc(from: [reading]) != nil
+            print(String(format: "  %-24@ %9.2f °C%@", reading.name as NSString, reading.celsius,
+                         (counted ? "  [die]" : (TemperatureReading.plausible(reading.celsius) ? "" : "  [descartado]")) as NSString))
+        }
+        if let soc = TemperatureReading.soc(from: readings) {
+            print("SoC = \(String(format: "%.2f", soc.celsius)) °C (máx de \(soc.sensorCount) sensores die; el más caliente: \(soc.hottestSensor ?? "?"))")
+        } else {
+            print("SoC: sin sensores de die")
+        }
+        if let battery = TemperatureSensors.readBattery() {
+            print("batería (AppleSmartBattery) = \(String(format: "%.2f", battery.celsius)) °C")
+        }
+        return readings.isEmpty ? 1 : 0
     }
 
     private static func once(json: Bool) -> Int32 {
@@ -51,7 +73,17 @@ enum SystemStatsCLI {
                 },
                 "gpu": snapshot.gpu.map {
                     ["device": $0.devicePercent, "renderer": $0.rendererPercent as Any, "memory": $0.memoryInUse as Any]
-                } as Any
+                } as Any,
+                "temperature": snapshot.temperature.map {
+                    ["celsius": $0.celsius, "source": $0.source.rawValue, "sensors": $0.sensorCount,
+                     "hottest": $0.hottestSensor as Any] as [String: Any]
+                } as Any,
+                "topMemory": SystemStatsSpec.topProcesses(snapshot.processes, sort: .memory).map {
+                    ["name": $0.name, "value": $0.value] as [String: Any]
+                },
+                "topCPU": SystemStatsSpec.topProcesses(snapshot.processes, sort: .cpu).map {
+                    ["name": $0.name, "value": $0.value] as [String: Any]
+                }
             ]
             if let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]) {
                 print(String(decoding: data, as: UTF8.self))
@@ -71,6 +103,20 @@ enum SystemStatsCLI {
             print("gpu: dispositivo \(String(format: "%.0f", gpu.devicePercent))% memoria \(gpu.memoryInUse.map(gb) ?? "-") GB")
         } else {
             print("gpu: sin datos")
+        }
+        if let temperature = snapshot.temperature {
+            let label = temperature.source == .soc
+                ? "SoC (máx de \(temperature.sensorCount) sensores, \(temperature.hottestSensor ?? "?"))" : "Batería"
+            print("temperatura: \(String(format: "%.1f", temperature.celsius)) °C \(label) nivel \(SystemStatsSpec.temperatureLevel(snapshot))")
+        } else {
+            print("temperatura: sin datos")
+        }
+        print("procesos legibles: \(snapshot.processes.count)")
+        for (title, sort) in [("RAM", SystemStatsSpec.ProcessSort.memory), ("CPU", .cpu)] {
+            print("top 5 \(title):")
+            for row in SystemStatsSpec.topProcesses(snapshot.processes, sort: sort) {
+                print("  \(row.value.padding(toLength: 10, withPad: " ", startingAt: 0)) \(row.name)")
+            }
         }
         return 0
     }
@@ -92,11 +138,22 @@ enum SystemStatsCLI {
             coreKinds: [.efficiency, .efficiency, .efficiency, .efficiency, .efficiency, .efficiency,
                         .performance, .performance, .performance, .performance],
             gpu: GPUStats(devicePercent: 23, rendererPercent: 21, memoryInUse: UInt64(1.5 * Double(gib))),
-            date: Date(timeIntervalSince1970: 0)
+            date: Date(timeIntervalSince1970: 0),
+            temperature: TemperatureReading(celsius: 92.4, source: .soc, sensorCount: 24, hottestSensor: "PMU tdie1"),
+            processes: [
+                ProcessUsage(pid: 501, name: "Google Chrome Helper", footprint: UInt64(2.4 * Double(gib)), cpuPercent: 34),
+                ProcessUsage(pid: 502, name: "Xcode", footprint: UInt64(1.9 * Double(gib)), cpuPercent: 62),
+                ProcessUsage(pid: 503, name: "claude", footprint: UInt64(1.1 * Double(gib)), cpuPercent: 8.4),
+                ProcessUsage(pid: 504, name: "WindowServer", footprint: 910 * 1_048_576, cpuPercent: 19),
+                ProcessUsage(pid: 505, name: "Slack Helper (Renderer)", footprint: 640 * 1_048_576, cpuPercent: 3.1),
+                ProcessUsage(pid: 506, name: "Finder", footprint: 210 * 1_048_576, cpuPercent: 0.4)
+            ]
         )
         var history = SystemHistory()
-        for index in 0..<SystemHistory.capacity {
+        // 150 muestras a 2 s terminando en la fecha del snapshot.
+        for index in 0..<150 {
             var shot = snapshot
+            shot.date = snapshot.date.addingTimeInterval(-Double(149 - index) * 2)
             let x = Double(index)
             shot.cpuPercent = 35 + 25 * sin(x / 9) + 12 * sin(x / 3.1)
             shot.gpu?.devicePercent = max(0, 18 + 14 * sin(x / 14) + 6 * cos(x / 4))
@@ -105,7 +162,7 @@ enum SystemStatsCLI {
         return (snapshot, history)
     }
 
-    private static func render(_ path: String, simulate: Bool) -> Int32 {
+    private static func render(_ path: String, simulate: Bool, sort: SystemStatsSpec.ProcessSort) -> Int32 {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let snapshot: SystemSnapshot
@@ -114,17 +171,17 @@ enum SystemStatsCLI {
             (snapshot, history) = fixture()
         } else {
             let sampler = SystemSampler()
-            _ = sampler.sample()
-            var last = sampler.sample()
+            _ = sampler.sample(includeProcesses: true)
+            var last = sampler.sample(includeProcesses: true)
             for _ in 0..<12 {
                 Thread.sleep(forTimeInterval: 0.25)
-                last = sampler.sample()
+                last = sampler.sample(includeProcesses: true)
                 history.record(last)
             }
             snapshot = last
         }
         do {
-            let outputs = try SystemPanelUI.render(snapshot: snapshot, history: history, to: URL(fileURLWithPath: path))
+            let outputs = try SystemPanelUI.render(snapshot: snapshot, history: history, to: URL(fileURLWithPath: path), sort: sort)
             for output in outputs {
                 print("\(output.url.path) \(Int(output.size.width))x\(Int(output.size.height)) pt")
             }

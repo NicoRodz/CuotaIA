@@ -159,10 +159,13 @@ final class CoreBars: TweenView {
     }
 }
 
-/// Gráfico de línea con relleno suave para una serie 0…100 de hasta 150 muestras.
+/// Gráfico de línea con relleno suave de una serie 0…100 sobre un eje de tiempo: los últimos 5 min
+/// terminan en `windowEnd`, y cada muestra se ubica por su instante (no por su índice), de modo que
+/// las cadencias de 10 s y de 2 s conviven sin deformar la gráfica.
 final class Sparkline: NSView {
-    var values: [Double] = [] { didSet { needsDisplay = true } }
-    var capacity = SystemHistory.capacity
+    var samples: [TimedSample] = [] { didSet { needsDisplay = true } }
+    var windowEnd = Date() { didSet { needsDisplay = true } }
+    var span = SystemHistory.window
 
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: 0, dy: 2)
@@ -172,30 +175,26 @@ final class Sparkline: NSView {
         NSColor.quaternaryLabelColor.setStroke()
         base.lineWidth = 1
         base.stroke()
-        guard values.count > 1 else { return }
-        let step = rect.width / CGFloat(capacity - 1)
-        let firstX = rect.maxX - step * CGFloat(values.count - 1)
-        let points = values.enumerated().map { index, value in
-            NSPoint(
-                x: firstX + step * CGFloat(index),
-                y: rect.minY + rect.height * CGFloat(min(100, max(0, value)) / 100)
-            )
-        }
-        let line = NSBezierPath()
-        line.move(to: points[0])
-        points.dropFirst().forEach { line.line(to: $0) }
-        let fill = line.copy() as! NSBezierPath
-        fill.line(to: NSPoint(x: points.last!.x, y: rect.minY))
-        fill.line(to: NSPoint(x: points[0].x, y: rect.minY))
-        fill.close()
         let accent = NSColor.controlAccentColor
-        NSGradient(colors: [accent.withAlphaComponent(0.28), accent.withAlphaComponent(0.02)])?
-            .draw(in: fill, angle: -90)
-        accent.setStroke()
-        line.lineWidth = 1.5
-        line.lineJoinStyle = .round
-        line.lineCapStyle = .round
-        line.stroke()
+        for segment in TimeSeries.segments(samples, end: windowEnd, window: span) where segment.count > 1 {
+            let points = segment.map {
+                NSPoint(x: rect.minX + rect.width * CGFloat($0.x), y: rect.minY + rect.height * CGFloat($0.y))
+            }
+            let line = NSBezierPath()
+            line.move(to: points[0])
+            points.dropFirst().forEach { line.line(to: $0) }
+            let fill = line.copy() as! NSBezierPath
+            fill.line(to: NSPoint(x: points.last!.x, y: rect.minY))
+            fill.line(to: NSPoint(x: points[0].x, y: rect.minY))
+            fill.close()
+            NSGradient(colors: [accent.withAlphaComponent(0.28), accent.withAlphaComponent(0.02)])?
+                .draw(in: fill, angle: -90)
+            accent.setStroke()
+            line.lineWidth = 1.5
+            line.lineJoinStyle = .round
+            line.lineCapStyle = .round
+            line.stroke()
+        }
     }
 }
 
@@ -232,5 +231,65 @@ final class ChipView: NSView {
             at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2),
             withAttributes: attributes
         )
+    }
+}
+
+/// Fila de la lista de procesos: nombre, barra relativa al primero y valor.
+final class ProcessRowView: NSStackView {
+    private let name = PanelChrome.label("", size: 12)
+    private let bar = LevelBar()
+    private let value = PanelChrome.label("", size: 12, color: .secondaryLabelColor, mono: true)
+
+    init() {
+        super.init(frame: .zero)
+        orientation = .horizontal
+        alignment = .centerY
+        spacing = 8
+        translatesAutoresizingMaskIntoConstraints = false
+        widthAnchor.constraint(equalToConstant: PanelChrome.rowWidth).isActive = true
+        name.lineBreakMode = .byTruncatingTail
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        name.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        bar.setContentHuggingPriority(.required, for: .horizontal)
+        value.setContentHuggingPriority(.required, for: .horizontal)
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        value.alignment = .right
+        value.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            bar.widthAnchor.constraint(equalToConstant: 44),
+            bar.heightAnchor.constraint(equalToConstant: 4),
+            value.widthAnchor.constraint(equalToConstant: 62)
+        ])
+        addArrangedSubview(name)
+        addArrangedSubview(bar)
+        addArrangedSubview(value)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) no se usa") }
+
+    func set(_ row: SystemStatsSpec.ProcessRow, animated: Bool) {
+        hasNoContent = false
+        name.stringValue = row.name
+        name.textColor = .labelColor
+        value.stringValue = row.value
+        bar.isHidden = false
+        bar.set([CGFloat(row.fraction)], animated: animated)
+    }
+
+    /// Sin datos para esta posición: la fila se oculta.
+    private(set) var hasNoContent = false
+
+    func clear() {
+        hasNoContent = true
+        name.stringValue = ""
+        value.stringValue = ""
+    }
+
+    func setPlaceholder(_ text: String) {
+        hasNoContent = false
+        name.stringValue = text
+        name.textColor = .secondaryLabelColor
+        value.stringValue = ""
+        bar.isHidden = true
     }
 }

@@ -95,18 +95,30 @@ struct SystemSnapshot: Equatable {
     var coreKinds: [CoreKind]
     var gpu: GPUStats?
     var date: Date
+    /// SoC (o batería de respaldo); nil si ninguna fuente respondió.
+    var temperature: TemperatureReading? = nil
+    /// Todos los procesos legibles; vacío si no se pidieron (panel cerrado).
+    var processes: [ProcessUsage] = []
 }
 
 /// Lee el sistema sin privilegios. Guarda los ticks previos para calcular el uso de CPU.
 final class SystemSampler {
     private var previousTicks: [CoreTicks]?
     private let kinds: [CoreKind]
+    private let sensors = TemperatureSensors()
+    private let processSampler = ProcessSampler()
 
     init() {
         kinds = SystemSampler.coreKinds(count: SystemSampler.cpuCount())
     }
 
-    func sample(now: Date = Date()) -> SystemSnapshot {
+    /// Olvida la base de CPU por proceso (al cerrar el panel).
+    func resetProcessBaseline() { processSampler.reset() }
+
+    /// Lecturas crudas de los sensores, para el modo `--stats-sensors`.
+    func rawSensors() -> [(name: String, celsius: Double)] { sensors.readings() }
+
+    func sample(now: Date = Date(), includeProcesses: Bool = false) -> SystemSnapshot {
         let ticks = SystemSampler.readTicks()
         var cores: [Double] = []
         if let previous = previousTicks, previous.count == ticks.count {
@@ -122,7 +134,9 @@ final class SystemSampler {
             cores: cores,
             coreKinds: kinds,
             gpu: SystemSampler.readGPU(),
-            date: now
+            date: now,
+            temperature: sensors.read(),
+            processes: includeProcesses ? processSampler.sample(now: now) : []
         )
     }
 

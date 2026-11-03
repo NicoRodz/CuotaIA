@@ -23,6 +23,25 @@ final class SystemPanelUI {
     private let gpuHeadline = PanelChrome.label("", size: 32, weight: .light, mono: true)
     private let gpuSpark = Sparkline()
     private let gpuMemory = PanelChrome.label("", size: 12, mono: true)
+    private let tempValue = PanelChrome.label("", size: 20, weight: .light, mono: true)
+    private let tempBar = LevelBar()
+    private let tempCaption = PanelChrome.label("", size: 11, color: .secondaryLabelColor)
+    private let sortControl = NSSegmentedControl(labels: ["RAM", "CPU"], trackingMode: .selectOne, target: nil, action: nil)
+    private let processRows = (0..<SystemPanelUI.processLimit).map { _ in ProcessRowView() }
+    private var processSort: SystemStatsSpec.ProcessSort = .memory
+    private var lastSnapshot: SystemSnapshot?
+    /// Altura máxima del panel; se descuentan la barra de menús y los márgenes del anclaje.
+    var availableHeight: CGFloat = SystemPanelUI.screenBudget()
+
+    static let processLimit = 5
+    /// Filas de proceso que se muestran si el contenido no cabe en pantalla.
+    static let compactProcessLimit = 3
+
+    /// Alto utilizable de la pantalla principal para el panel.
+    static func screenBudget() -> CGFloat {
+        let visible = NSScreen.main?.visibleFrame.height ?? 800
+        return visible - 16 - PanelChrome.menuBarGap
+    }
 
     var onClose: (() -> Void)? {
         get { presenter?.onClose }
@@ -46,6 +65,11 @@ final class SystemPanelUI {
         build()
     }
 
+    /// Panel opaco sin ventana, para medir su altura en las pruebas.
+    convenience init(testing: Bool) {
+        self.init(opaque: PanelChrome.makeRoot(glass: false, appearance: NSAppearance(named: .aqua)))
+    }
+
     func show(relativeTo button: NSView, item: NSStatusItem) {
         presenter?.show(relativeTo: button, item: item)
     }
@@ -54,6 +78,7 @@ final class SystemPanelUI {
 
     /// Vuelca el snapshot y el historial en las vistas existentes.
     func update(snapshot: SystemSnapshot, history: SystemHistory, animated: Bool = true) {
+        lastSnapshot = snapshot
         let spec = SystemStatsSpec.panel(snapshot)
         memoryChip.text = spec.pressureText
         memoryChip.level = spec.pressureLevel
@@ -67,24 +92,78 @@ final class SystemPanelUI {
         cpuHeadline.stringValue = spec.cpuHeadline
         cpuDetail.stringValue = spec.performanceCount + spec.efficiencyCount > 0
             ? "\(spec.performanceCount) P · \(spec.efficiencyCount) E" : ""
-        cpuSpark.values = history.cpu.values
+        cpuSpark.windowEnd = snapshot.date
+        cpuSpark.samples = history.cpu.values
         coreBars.performanceCount = spec.performanceCount
         coreBars.efficiencyCount = spec.efficiencyCount
         coreBars.set(spec.cpuCores.map { CGFloat($0.fraction) }, animated: animated)
         gpuHeadline.stringValue = spec.gpuHeadline
-        gpuSpark.values = history.gpu.values
+        gpuSpark.windowEnd = snapshot.date
+        gpuSpark.samples = history.gpu.values
         gpuMemory.stringValue = spec.gpuMemory
+        tempValue.stringValue = spec.temperatureHeadline
+        tempValue.textColor = spec.temperatureLevel == .ok ? .labelColor : levelColor(spec.temperatureLevel)
+        tempCaption.stringValue = spec.temperatureCaption
+        tempBar.level = spec.temperatureLevel
+        tempBar.set([CGFloat(spec.temperatureFraction)], animated: animated)
+        updateProcesses(snapshot, animated: animated)
+        fitHeight()
         presenter?.layout()
     }
 
+    /// Alto del contenido con la lista de procesos completa.
+    var fittingHeight: CGFloat {
+        glass.layoutSubtreeIfNeeded()
+        return glass.fittingSize.height
+    }
+
+    /// Cuida la altura: con la lista completa; si no cabe en pantalla, baja a pocas filas.
+    private func fitHeight() {
+        setVisibleProcessRows(SystemPanelUI.processLimit)
+        if fittingHeight > availableHeight { setVisibleProcessRows(SystemPanelUI.compactProcessLimit) }
+    }
+
+    private func setVisibleProcessRows(_ count: Int) {
+        for (index, row) in processRows.enumerated() { row.isHidden = index >= count || row.hasNoContent }
+    }
+
+    private func updateProcesses(_ snapshot: SystemSnapshot, animated: Bool) {
+        let rows = SystemStatsSpec.topProcesses(snapshot.processes, sort: processSort, limit: SystemPanelUI.processLimit)
+        for (index, view) in processRows.enumerated() {
+            if index < rows.count {
+                view.set(rows[index], animated: animated)
+            } else if index == 0 {
+                view.setPlaceholder("Midiendo…")
+            } else {
+                view.clear()
+            }
+        }
+    }
+
+    @objc private func sortChanged(_ sender: NSSegmentedControl) {
+        processSort = sender.selectedSegment == 1 ? .cpu : .memory
+        guard let snapshot = lastSnapshot else { return }
+        updateProcesses(snapshot, animated: false)
+        fitHeight()
+        presenter?.layout()
+    }
+
+    /// Ordena la lista (para el render y las pruebas, sin pasar por el control).
+    func setProcessSort(_ sort: SystemStatsSpec.ProcessSort) {
+        processSort = sort
+        sortControl.selectedSegment = sort == .cpu ? 1 : 0
+    }
+
     /// Renderiza claro y oscuro a PNG sin abrir ventanas.
-    static func render(snapshot: SystemSnapshot, history: SystemHistory, to url: URL) throws
+    static func render(snapshot: SystemSnapshot, history: SystemHistory, to url: URL,
+                       sort: SystemStatsSpec.ProcessSort = .memory) throws
         -> [(url: URL, size: NSSize)] {
         let appearances: [(String, NSAppearance.Name)] = [("light", .aqua), ("dark", .darkAqua)]
         return try appearances.map { suffix, name in
             let appearance = NSAppearance(named: name)!
             let root = PanelChrome.makeRoot(glass: false, appearance: appearance)
             let ui = SystemPanelUI(opaque: root)
+            ui.setProcessSort(sort)
             ui.update(snapshot: snapshot, history: history, animated: false)
             let output = PanelChrome.renderURL(from: url, suffix: suffix)
             let size = try PanelChrome.snapshotPNG(root: root, appearance: appearance, to: output)
@@ -100,6 +179,10 @@ final class SystemPanelUI {
         content.addArrangedSubview(cpuSection())
         content.addArrangedSubview(PanelChrome.separator())
         content.addArrangedSubview(gpuSection())
+        content.addArrangedSubview(PanelChrome.separator())
+        content.addArrangedSubview(temperatureSection())
+        content.addArrangedSubview(PanelChrome.separator())
+        content.addArrangedSubview(processSection())
     }
 
     private func sectionHeader(symbols: [String], title: String, trailing: NSView) -> NSView {
@@ -220,6 +303,29 @@ final class SystemPanelUI {
         memory.addArrangedSubview(PanelChrome.expander())
         memory.addArrangedSubview(gpuMemory)
         box.addArrangedSubview(memory)
+        return box
+    }
+
+    private func temperatureSection() -> NSView {
+        let box = PanelChrome.vertical(spacing: 8)
+        box.addArrangedSubview(sectionHeader(symbols: ["thermometer.medium", "thermometer"], title: "Temperatura", trailing: tempValue))
+        box.setCustomSpacing(8, after: box.arrangedSubviews[0])
+        box.addArrangedSubview(fixed(tempBar, height: 6))
+        box.setCustomSpacing(6, after: tempBar)
+        box.addArrangedSubview(tempCaption)
+        return box
+    }
+
+    private func processSection() -> NSView {
+        let box = PanelChrome.vertical(spacing: 6)
+        sortControl.controlSize = .small
+        sortControl.segmentStyle = .rounded
+        sortControl.selectedSegment = 0
+        sortControl.target = self
+        sortControl.action = #selector(sortChanged(_:))
+        box.addArrangedSubview(sectionHeader(symbols: ["list.number", "list.bullet"], title: "Procesos", trailing: sortControl))
+        box.setCustomSpacing(8, after: box.arrangedSubviews[0])
+        processRows.forEach { box.addArrangedSubview($0) }
         return box
     }
 }

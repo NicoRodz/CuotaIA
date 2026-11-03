@@ -48,6 +48,12 @@ enum SystemStatsSpec {
         return .ok
     }
 
+    /// Solo el SoC tiene umbrales: la batería nunca llega a 90 °C y avisar por ella no tendría sentido.
+    static func temperatureLevel(_ snapshot: SystemSnapshot) -> StatLevel {
+        guard let reading = snapshot.temperature, reading.source == .soc else { return .ok }
+        return level(percent: reading.celsius, warn: SystemThresholds.tempWarn, crit: SystemThresholds.tempCrit)
+    }
+
     /// Peor nivel entre RAM, swap y presión: es el que pinta el texto de la barra.
     static func worstLevel(_ snapshot: SystemSnapshot) -> StatLevel {
         max(ramLevel(snapshot), swapLevel(snapshot), pressureLevel(snapshot))
@@ -96,11 +102,64 @@ enum SystemStatsSpec {
         var efficiencyCount: Int
         var gpuHeadline: String
         var gpuMemory: String
+        var temperatureHeadline: String
+        var temperatureCaption: String
+        var temperatureFraction: Double
+        var temperatureLevel: StatLevel
+    }
+
+    /// Orden de la lista de procesos.
+    enum ProcessSort: String { case memory, cpu }
+
+    struct ProcessRow: Equatable {
+        var name: String
+        var value: String
+        /// Relativo al primero de la lista (el primero es 1).
+        var fraction: Double
+    }
+
+    /// Escala de la barra de temperatura: 0…110 °C, para que 90 y 100 caigan hacia el final.
+    static let temperatureScale = 110.0
+
+    static func temperatureText(_ celsius: Double) -> String { "\(Int(celsius.rounded())) °C" }
+
+    static func megabytes(_ bytes: UInt64) -> String {
+        bytes >= 1_073_741_824 ? "\(gigabytes(bytes)) GB" : "\(bytes / 1_048_576) MB"
+    }
+
+    static func cpuText(_ percent: Double) -> String {
+        percent >= 10 ? "\(Int(percent.rounded()))%" : String(format: "%.1f%%", percent).replacingOccurrences(of: ".", with: ",")
+    }
+
+    /// Top N por memoria (huella física) o por CPU (solo procesos con delta). Empates por pid.
+    static func topProcesses(_ list: [ProcessUsage], sort: ProcessSort, limit: Int = 5) -> [ProcessRow] {
+        let ranked: [(ProcessUsage, Double)]
+        switch sort {
+        case .memory: ranked = list.map { ($0, Double($0.footprint)) }
+        case .cpu: ranked = list.compactMap { process in process.cpuPercent.map { (process, $0) } }
+        }
+        let top = ranked.sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.pid < $1.0.pid }.prefix(limit)
+        let peak = top.first?.1 ?? 0
+        return top.map {
+            ProcessRow(
+                name: $0.0.name,
+                value: sort == .memory ? megabytes($0.0.footprint) : cpuText($0.1),
+                fraction: peak > 0 ? $0.1 / peak : 0
+            )
+        }
     }
 
     struct CoreSpec: Equatable {
         var fraction: Double
         var kind: CoreKind
+    }
+
+    static func temperatureCaption(_ reading: TemperatureReading?) -> String {
+        guard let reading = reading else { return "Sin lectura" }
+        switch reading.source {
+        case .soc: return "SoC · máx. de \(reading.sensorCount) sensores"
+        case .battery: return "Batería"
+        }
     }
 
     static func panel(_ snapshot: SystemSnapshot) -> Panel {
@@ -140,12 +199,16 @@ enum SystemStatsSpec {
             performanceCount: performance.count,
             efficiencyCount: efficiency.count,
             gpuHeadline: snapshot.gpu.map { percentText($0.devicePercent) } ?? "—",
-            gpuMemory: snapshot.gpu?.memoryInUse.map { "\(gigabytes($0)) GB" } ?? "—"
+            gpuMemory: snapshot.gpu?.memoryInUse.map { "\(gigabytes($0)) GB" } ?? "—",
+            temperatureHeadline: snapshot.temperature.map { temperatureText($0.celsius) } ?? "—",
+            temperatureCaption: temperatureCaption(snapshot.temperature),
+            temperatureFraction: min(1, max(0, (snapshot.temperature?.celsius ?? 0) / temperatureScale)),
+            temperatureLevel: temperatureLevel(snapshot)
         )
     }
 }
 
-/// Tipos de alerta con histéresis. Solo la lógica: el envío lo hace el controlador (fase 4).
+/// Tipos de alerta con histéresis. La lógica es pura; el envío lo hace el controlador.
 enum SystemAlertKind: String, CaseIterable {
     case swap
     case pressure
@@ -189,5 +252,43 @@ struct SystemAlertGate {
         case .pressure: return (Double(SystemThresholds.pressureCrit) - 1, Double(SystemThresholds.pressureCrit))
         case .temperature: return (SystemThresholds.tempCrit, SystemThresholds.tempRearm)
         }
+    }
+}
+
+/// Aviso listo para el Notifier.
+struct SystemAlert: Equatable {
+    var kind: SystemAlertKind
+    var title: String
+    var body: String
+}
+
+extension SystemStatsSpec {
+    /// Evalúa swap, presión y temperatura de SoC contra sus compuertas y devuelve los avisos a enviar.
+    /// Sin lectura de SoC (o solo batería) no se evalúa la temperatura y su compuerta no cambia.
+    static func alerts(_ snapshot: SystemSnapshot, gate: inout SystemAlertGate, now: Date) -> [SystemAlert] {
+        var result: [SystemAlert] = []
+        if gate.evaluate(.swap, value: snapshot.swap.percent, now: now) {
+            result.append(SystemAlert(
+                kind: .swap,
+                title: "Swap al \(Int(snapshot.swap.percent.rounded()))%",
+                body: "Superó el \(Int(SystemThresholds.swapCrit))%. Cierra apps con mucha memoria para evitar lentitud."
+            ))
+        }
+        if gate.evaluate(.pressure, value: Double(snapshot.pressureLevel), now: now) {
+            result.append(SystemAlert(
+                kind: .pressure,
+                title: "Presión de memoria crítica",
+                body: "macOS se quedó sin margen y está comprimiendo y paginando. Cierra apps pesadas."
+            ))
+        }
+        if let reading = snapshot.temperature, reading.source == .soc,
+           gate.evaluate(.temperature, value: reading.celsius, now: now) {
+            result.append(SystemAlert(
+                kind: .temperature,
+                title: "Mac a \(Int(reading.celsius.rounded())) °C",
+                body: "El SoC superó los \(Int(SystemThresholds.tempCrit)) °C. Baja la carga o ventila el equipo."
+            ))
+        }
+        return result
     }
 }

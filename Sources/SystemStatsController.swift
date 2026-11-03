@@ -1,6 +1,6 @@
 import AppKit
 
-/// Tercer ítem de la barra: `RAM 78% · SW 86%` y un panel de vidrio con memoria, CPU y GPU.
+/// Tercer ítem de la barra: `RAM 78% · SW 86%` y un panel de vidrio con memoria, CPU, GPU, temperatura y procesos.
 final class SystemStatsController: NSObject {
     /// Con el panel cerrado basta un pulso lento; abierto, 2 s para que las gráficas se muevan.
     static let closedInterval: TimeInterval = 10
@@ -11,6 +11,7 @@ final class SystemStatsController: NSObject {
     private let panel = SystemPanelUI()
     private var history = SystemHistory()
     private var snapshot: SystemSnapshot?
+    private var alertGate = SystemAlertGate()
     private var timer: Timer?
 
     override init() {
@@ -24,7 +25,10 @@ final class SystemStatsController: NSObject {
         image?.isTemplate = true
         item.button?.image = image
         item.button?.imagePosition = .imageLeft
-        panel.onClose = { [weak self] in self?.schedule(SystemStatsController.closedInterval) }
+        panel.onClose = { [weak self] in
+            self?.sampler.resetProcessBaseline()
+            self?.schedule(SystemStatsController.closedInterval)
+        }
 
         // Muestra base: la CPU necesita dos lecturas para tener delta.
         snapshot = sampler.sample()
@@ -39,11 +43,15 @@ final class SystemStatsController: NSObject {
         self.timer = timer
     }
 
-    private func tick() {
-        let current = sampler.sample()
+    /// Los procesos solo se recorren con el panel abierto (o al abrirlo, para tener base de CPU).
+    private func tick(forceProcesses: Bool = false) {
+        let current = sampler.sample(includeProcesses: forceProcesses || panel.isOpen)
         snapshot = current
         history.record(current)
         updateTitle(current)
+        for alert in SystemStatsSpec.alerts(current, gate: &alertGate, now: current.date) {
+            Notifier.shared.notify(title: alert.title, body: alert.body)
+        }
         if panel.isOpen { panel.update(snapshot: current, history: history) }
     }
 
@@ -66,7 +74,7 @@ final class SystemStatsController: NSObject {
     /// Abre el panel sin pasar por el clic, para inspeccionarlo desde la línea de comandos.
     func openPanel() {
         guard let button = item.button else { return }
-        tick()
+        tick(forceProcesses: true)
         panel.update(snapshot: snapshot!, history: history, animated: false)
         panel.show(relativeTo: button, item: item)
         schedule(SystemStatsController.openInterval)
