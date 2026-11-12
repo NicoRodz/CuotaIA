@@ -362,47 +362,18 @@ final class VentanaAncla {
 
 // MARK: - Estado visible en el panel
 
-/// Foto de quién está sosteniendo la rejilla, para que el panel pueda decirlo.
-///
-/// Existe porque el anclaje puede venir por dos vías independientes: la preferencia de esta app
-/// (`VentanaAncla.habilitada`, en `UserDefaults`) y el LaunchAgent que instala
-/// `extras/ventana-ancla/instalar.sh`. La preferencia solo refleja la primera, así que sin esta
-/// línea quien tiene el agente cargado concluiría que la rejilla no se está sosteniendo.
+/// Foto del log de anclajes, para que el panel pueda mostrar el último.
 extension VentanaAncla {
-    /// Label del LaunchAgent que instala el script de `extras/ventana-ancla`.
-    static let agentLabel = "cl.claude.ventana-ancla"
-
     struct Estado {
-        /// La preferencia de la app (`habilitada`) está encendida; el panel ya no trae interruptor.
-        let app: Bool
-        /// El LaunchAgent está cargado en la sesión gráfica del usuario.
-        let agente: Bool
         /// El log compartido existe. Si no existe, no hay nada que afirmar sobre anclajes previos.
         let hayLog: Bool
         /// Última línea `ANCLADA` del log, ya resumida.
         let ultimoAnclaje: String?
 
-        /// Texto tal como se muestra en la línea de estado del pie del panel.
+        /// Texto de la línea de estado del pie del panel; vacío cuando no hay log que citar.
         var texto: String {
-            var lineas: [String] = []
-            switch (app, agente) {
-            case (true, true):
-                lineas.append(
-                    "Activo por dos vías: la preferencia de la app y el agente de fondo. " +
-                        "No se duplican los mensajes de anclaje, porque ambos marcan y leen los " +
-                        "mismos targets en ~/.claude/state/ventana-ancla.state."
-                )
-            case (true, false):
-                lineas.append("Activo solo por la preferencia de la app; el agente de fondo no está cargado.")
-            case (false, true):
-                lineas.append("Activo solo por el agente de fondo; la preferencia de la app está apagada.")
-            case (false, false):
-                lineas.append("Sin anclar: ni la preferencia de la app ni el agente de fondo están activos.")
-            }
-            if hayLog {
-                lineas.append(ultimoAnclaje.map { "Último anclaje: \($0)." } ?? "Sin anclajes aún.")
-            }
-            return lineas.joined(separator: "\n")
+            guard hayLog else { return "" }
+            return ultimoAnclaje.map { "Último anclaje: \($0)." } ?? "Sin anclajes aún."
         }
     }
 
@@ -414,8 +385,7 @@ extension VentanaAncla {
 
     /// Sondea fuera del hilo principal y entrega el resultado en el principal.
     ///
-    /// Preguntarle a `launchctl` implica lanzar un proceso: hacerlo mientras se arma el panel
-    /// dejaría la apertura esperando por un proceso externo.
+    /// Leer el log toca disco: hacerlo mientras se arma el panel retrasaría la apertura.
     static func refrescarEstado(_ completion: @escaping (Estado) -> Void) {
         DispatchQueue.global(qos: .utility).async {
             let estado = sondearEstado()
@@ -432,50 +402,15 @@ extension VentanaAncla {
         cache = sondearEstado()
     }
 
-    /// Lee las dos vías y el log. Bloquea mientras `launchctl` responde.
+    /// Lee el log de anclajes.
     static func sondearEstado() -> Estado {
         let logURL = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".claude/logs/ventana-ancla.log")
         let lineas = ultimasLineas(de: logURL)
         return Estado(
-            app: habilitada,
-            agente: agenteCargado(),
             hayLog: lineas != nil,
             ultimoAnclaje: (lineas ?? []).last { $0.contains("ANCLADA") }.map(resumen)
         )
-    }
-
-    /// ¿Está cargado el LaunchAgent? Se le pregunta a `launchctl`, no al disco: un plist en
-    /// `~/Library/LaunchAgents` sin `bootstrap` no ancla nada, y borrarlo con el agente cargado
-    /// tampoco lo detiene.
-    private static func agenteCargado() -> Bool {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        process.arguments = ["print", "gui/\(getuid())/\(agentLabel)"]
-        // Solo interesa el código de salida (0 = cargado). Descartar la salida evita además que la
-        // ficha completa que imprime `launchctl` llene un pipe que nadie lee y bloquee al hijo.
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        guard (try? process.run()) != nil else { return false }
-
-        // Techo de 3 s. `launchctl` responde en milisegundos, pero un cuelgue no debe dejar
-        // esperando para siempre a la cola que trae el estado del panel. SIGTERM antes de SIGKILL,
-        // y sin dejar al hijo sin recoger.
-        let deadline = Date().addingTimeInterval(3)
-        while process.isRunning, Date() < deadline { usleep(20_000) }
-        guard !process.isRunning else {
-            process.terminate()
-            for _ in 0..<20 {
-                guard process.isRunning else { return false }
-                usleep(50_000)
-            }
-            if process.isRunning {
-                kill(process.processIdentifier, SIGKILL)
-                process.waitUntilExit()
-            }
-            return false
-        }
-        return process.terminationStatus == 0
     }
 
     /// Cola del log compartido, o `nil` si el archivo no existe.

@@ -582,7 +582,7 @@ final class PanelUI: NSObject {
         // vía en uso es el LaunchAgent del extra, y tener las dos disponibles invita a dejar dos
         // escritores sobre el mismo estado en disco, lo que ensucia la única evidencia que sirve
         // para decidir: el log de anclajes. La línea de estado sí se queda, porque responde la
-        // pregunta que el panel no podía responder: si el anclaje está activo y por cuál vía.
+        // pregunta que el panel no podía responder: cuándo fue el último anclaje.
         // `toggleAncla` sigue disponible para reponerlo.
         box.addArrangedSubview(anclaEstado(refresh: refreshAncla))
 
@@ -613,34 +613,28 @@ final class PanelUI: NSObject {
         )
     }
 
-    /// Línea que dice por cuál de las dos vías está activo el anclaje.
-    ///
-    /// La preferencia de la app solo refleja la vía nativa; el LaunchAgent del script vive fuera de
-    /// `UserDefaults`. Sin esta línea, quien tiene el agente cargado concluiría que la rejilla no
-    /// se está sosteniendo.
+    /// Último anclaje registrado en el log. Sin texto que mostrar, el campo se oculta y el stack
+    /// lo saca del layout: no deja hueco.
     private func anclaEstado(refresh: Bool) -> NSTextField {
-        let estado = VentanaAncla.estadoConocido
-        let field = label(
-            estado?.texto ?? "Comprobando por qué vía está el anclaje…",
-            size: 11,
-            color: .tertiaryLabelColor
-        )
+        let texto = VentanaAncla.estadoConocido?.texto ?? ""
+        let field = label(texto, size: 11, color: .tertiaryLabelColor)
         field.maximumNumberOfLines = 0
         field.lineBreakMode = .byWordWrapping
         field.preferredMaxLayoutWidth = PanelUI.rowWidth
         field.translatesAutoresizingMaskIntoConstraints = false
         field.widthAnchor.constraint(equalToConstant: PanelUI.rowWidth).isActive = true
+        field.isHidden = texto.isEmpty
         anclaEstadoField = field
         if refresh { refrescarAnclaEstado() }
         return field
     }
 
-    /// Detectar el LaunchAgent exige lanzar `launchctl`: se pregunta en una cola de fondo y el panel
-    /// se reajusta cuando llega la respuesta, en vez de bloquear la apertura.
+    /// Leer el log se hace en una cola de fondo y el panel se reajusta cuando llega la respuesta.
     private func refrescarAnclaEstado() {
         VentanaAncla.refrescarEstado { [weak self] estado in
             guard let self = self, let field = self.anclaEstadoField else { return }
             field.stringValue = estado.texto
+            field.isHidden = estado.texto.isEmpty
             self.layoutPanel()
         }
     }
