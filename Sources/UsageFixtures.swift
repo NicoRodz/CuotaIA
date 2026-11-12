@@ -12,7 +12,7 @@ enum UsageFixtures {
         let name: String
         let note: String
         let samples: [UsageSample]
-        let snapshot: Snapshot
+        var snapshot: Snapshot
         let range: UsageMath.ChartRange
     }
 
@@ -109,7 +109,7 @@ enum UsageFixtures {
         return context
     }
 
-    /// Los seis casos de la matriz de render del historial.
+    /// Los ocho casos de la matriz (más dos de reset reciente en 7 d y 14 d) de render del historial.
     static func scenarios() -> [Scenario] {
         func build(
             _ name: String, _ note: String, days: Double, range: UsageMath.ChartRange,
@@ -147,7 +147,26 @@ enum UsageFixtures {
                   activity: { t in workday(t) > 0 || t > nowT - 20 * hour ? max(workday(t), 10) : 0 }),
             build("reset-mitad", "reset de 5 h y de semana a mitad del rango", days: 3, range: .day,
                   shortResetIn: -12 * hour + 5 * hour, weekResetIn: -12 * hour,
-                  activity: { t in 14 + Double(hash(Int(t / 900)) % 8) })
+                  activity: { t in 14 + Double(hash(Int(t / 900)) % 8) }),
+            // Semana al 30 % a 9 h de su reset: "úsalo o piérdelo" (el % de la semana se fija a mano).
+            {
+                var scenario = build("usalo-o-pierdelo", "semana 30 % a 9 h del reset", days: 6, range: .week,
+                                     weekResetIn: 9 * hour)
+                scenario.snapshot.week = QuotaWindow(percent: 30, resetsAt: now.addingTimeInterval(9 * hour))
+                return scenario
+            }(),
+            // Último dato de hace 45 min y la lectura falló: proyección y Pulso ocultos, reloj en naranja.
+            {
+                var scenario = build("dato-viejo-error", "dato de 45 min con error de lectura", days: 3, range: .day)
+                scenario.snapshot.fetchedAt = now.addingTimeInterval(-45 * 60)
+                scenario.snapshot.error = QuotaError("sin conexión")
+                return scenario
+            }(),
+            // Semana reseteada hace 49 min y ventana de 5 h hace 20: el borde derecho debe caer a ~0.
+            build("reset-reciente-7d", "reset de semana hace 49 min y de 5 h hace 20, rango 7 d", days: 14, range: .week,
+                  shortResetIn: -20 * 60, weekResetIn: -49 * 60),
+            build("reset-reciente-14d", "reset de semana hace 49 min y de 5 h hace 20, rango 14 d", days: 14, range: .fortnight,
+                  shortResetIn: -20 * 60, weekResetIn: -49 * 60)
         ]
     }
 }

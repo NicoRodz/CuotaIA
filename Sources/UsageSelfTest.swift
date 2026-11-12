@@ -225,6 +225,22 @@ enum UsageSelfTest {
         return out
     }
 
+    /// 30 h con una muestra cada 5 min; solo 6 cubetas de 30 min suben (1 pp por muestra = 12 pp/h) y
+    /// en una de ellas `s` cae a 0 a mitad de la cubeta (reset).
+    private static func habitualWithReset() -> [UsageSample] {
+        var out: [UsageSample] = []
+        var level = 50.0
+        let active: Set<Int> = [4, 6, 8, 10, 12, 14]
+        for step in stride(from: 30 * 12, through: 0, by: -1) {
+            let minutesAgo = Double(step * 5)
+            let bucket = Int((minutesAgo / 30).rounded(.up))
+            if step < 30 * 12, active.contains(bucket) { level += 1 }
+            if step == 33 { level = 0 } // 165 min atrás, dentro de la cubeta 6
+            out.append(UsageSample(t: now.timeIntervalSince1970 - minutesAgo * 60, s: level, w: 0))
+        }
+        return out
+    }
+
     private static func pulse() {
         let fresh = now.addingTimeInterval(-60)
         check("pulso: sin muestras dice sin lecturas recientes",
@@ -261,6 +277,11 @@ enum UsageSelfTest {
         let exact = ramp(hours: 24, step: 1, recentStep: 2)
         check("habitual: con 24 h justas ya hay múltiplo", UsageMath.habitualRate(samples: exact, now: now) != nil)
         check("habitual: un historial de puro reposo no tiene mediana", UsageMath.habitualRate(samples: ramp(hours: 30, step: 0, recentStep: 0), now: now) == nil)
+        // Un reset dentro de una cubeta activa no la tira de la mediana: el delta negativo se descarta
+        // (habitualRate) y el resto de sus pasos cuenta. Sin ese descarte la cubeta queda en ritmo
+        // negativo, sale de la mediana y quedan 5 cubetas (< 6): nil.
+        let withReset = habitualWithReset()
+        check("habitual: un reset dentro de una cubeta activa no la descarta", near(UsageMath.habitualRate(samples: withReset, now: now), 12), "\(String(describing: UsageMath.habitualRate(samples: withReset, now: now)))")
         check("pulso: texto 33 pp/h", UsageMath.rateText(33.4) == "33 pp/h", UsageMath.rateText(33.4))
         check("pulso: texto 4,5 pp/h con coma", UsageMath.rateText(4.5) == "4,5 pp/h", UsageMath.rateText(4.5))
         check("pulso: texto 2,1× habitual", UsageMath.multipleText(2.14) == "2,1× habitual", UsageMath.multipleText(2.14))
@@ -325,6 +346,35 @@ enum UsageSelfTest {
         let gain = UsageMath.reduce(samples: ramping, end: now, range: .day).weekGain
         check("resumen: semana suma deltas positivos y descarta el reset", near(gain, 10 + 10, 0.5), "\(gain)")
         check("resumen: texto", UsageMath.reduce(samples: ramping, end: now, range: .day).summary == "Pico 5 h 5 % · Semana +20 pp", "\(String(describing: UsageMath.reduce(samples: ramping, end: now, range: .day).summary))")
+
+        // Reset reciente: la caída no se absorbe en el máximo de la cubeta y el borde derecho es la
+        // muestra real más reciente (antes, 7 d y 14 d mostraban ~98 % tras un reset de hace 49 min).
+        let nowT = now.timeIntervalSince1970
+        let weekReset = run(from: 14 * 24, to: 0, s: { $0 > 0.2 ? 40 : 3 }, w: { $0 > 49.0 / 60 ? 98 : 0.5 })
+        let shortReset = run(from: 14 * 24, to: 0, s: { $0 > 20.0 / 60 ? 90 : 2 }, w: { _ in 30 })
+        for range in UsageMath.ChartRange.allCases {
+            let weekSeries = UsageMath.reduce(samples: weekReset, end: now, range: range)
+            let last = weekSeries.points.last
+            check("reset reciente: el último punto es la muestra real más reciente, semana (\(range.title))",
+                  last.map { $0.t == nowT && $0.w == 0.5 && $0.s == 3 } ?? false, "\(String(describing: last))")
+            let resetT = nowT - 49 * 60
+            check("reset reciente: nada después del reset conserva el 98 % de la semana (\(range.title))",
+                  weekSeries.points.filter { $0.t > resetT }.allSatisfy { $0.w < 50 }, "\(weekSeries.points.suffix(4))")
+            check("reset reciente: el 98 % previo sigue en la serie (\(range.title))",
+                  weekSeries.points.contains { $0.w == 98 })
+            let pts = weekSeries.points.map(\.t)
+            check("reset reciente: los puntos siguen en orden de tiempo (\(range.title))", pts == pts.sorted() && Set(pts).count == pts.count)
+            check("reset reciente: sigue habiendo ≤ 148 + resets puntos (\(range.title))", weekSeries.points.count <= 148 + 3, "\(weekSeries.points.count)")
+            let shortSeries = UsageMath.reduce(samples: shortReset, end: now, range: range)
+            let lastShort = shortSeries.points.last
+            check("reset de 5 h reciente: el borde derecho es el valor posterior al reset (\(range.title))",
+                  lastShort.map { $0.t == nowT && $0.s == 2 } ?? false, "\(String(describing: lastShort))")
+            check("reset de 5 h reciente: nada después del reset conserva el 90 % (\(range.title))",
+                  shortSeries.points.filter { $0.t > nowT - 20 * 60 }.allSatisfy { $0.s < 50 }, "\(shortSeries.points.suffix(4))")
+        }
+        // Sin reset, el último punto también es la muestra real (no el centro de su cubeta).
+        let calm = UsageMath.reduce(samples: run(from: 14 * 24, to: 0), end: now, range: .week)
+        check("último punto: sin reset también es la muestra más reciente", calm.points.last?.t == nowT, "\(String(describing: calm.points.last))")
 
         // Juntando historial: menos de 3 muestras en el rango.
         let two = run(from: 0.2, to: 0.1)

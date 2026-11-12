@@ -161,7 +161,10 @@ final class PanelUI: NSObject {
 
     /// Redibuja con el reloj actual ("hace 2 min", cuenta atrás del pie, marca de ritmo) sin
     /// volver a sondear el anclaje.
-    func tick() {
+    /// Avanza el reloj; con `context` (recalculado por quien llama) también refresca ritmo y Pulso,
+    /// que dependen de `now` aunque no haya lecturas nuevas.
+    func tick(context: Context? = nil) {
+        if let context = context { lastContext = context }
         lastContext.now = Date()
         populate(providers: lastProviders, snapshots: lastSnapshots, context: lastContext, refreshAncla: false)
         layoutPanel()

@@ -58,7 +58,7 @@ final class StatusBarController: NSObject {
 
         let clock = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
             guard let self = self, self.panel.isOpen else { return }
-            self.panel.tick()
+            self.panel.tick(context: self.panelContext())
         }
         RunLoop.main.add(clock, forMode: .common)
         clockTimer = clock

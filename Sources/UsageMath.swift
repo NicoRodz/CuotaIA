@@ -294,20 +294,45 @@ enum UsageMath {
 
     /// Reduce las muestras del rango a un máximo de 148 puntos tomando el máximo por cubeta, para no
     /// perder picos. Cada cubeta deja un punto en su centro; las vacías no dejan nada.
+    ///
+    /// Un reset (cualquier caída de `s` o de `w` entre dos muestras seguidas) nunca se absorbe en el
+    /// máximo: parte la cubeta en tramos y cada tramo deja su propio punto (máximo del tramo, a la
+    /// hora media de sus muestras), así el valor previo al reset y el posterior quedan en orden de
+    /// tiempo. Además el último punto de la serie es siempre la muestra real más reciente.
     static func reduce(samples: [UsageSample], end: Date, range: ChartRange) -> ChartSeries {
         let endT = end.timeIntervalSince1970
         let startT = endT - range.seconds
         let inRange = samples.filter { $0.t >= startT && $0.t <= endT }.sorted { $0.t < $1.t }
         let width = range.seconds / Double(chartMaxPoints)
-        var buckets: [Int: ChartPoint] = [:]
+        struct Run { var first: Double; var last: Double; var s: Double; var w: Double }
+        var buckets: [Int: [Run]] = [:]
+        var previous: UsageSample?
         for sample in inRange {
             let index = min(chartMaxPoints - 1, Int((sample.t - startT) / width))
-            let center = startT + (Double(index) + 0.5) * width
-            if let current = buckets[index] {
-                buckets[index] = ChartPoint(t: center, s: max(current.s, sample.s), w: max(current.w, sample.w))
+            var runs = buckets[index] ?? []
+            let dropped = previous.map { sample.s < $0.s || sample.w < $0.w } ?? false
+            if dropped || runs.isEmpty {
+                runs.append(Run(first: sample.t, last: sample.t, s: sample.s, w: sample.w))
             } else {
-                buckets[index] = ChartPoint(t: center, s: sample.s, w: sample.w)
+                runs[runs.count - 1].last = sample.t
+                runs[runs.count - 1].s = max(runs[runs.count - 1].s, sample.s)
+                runs[runs.count - 1].w = max(runs[runs.count - 1].w, sample.w)
             }
+            buckets[index] = runs
+            previous = sample
+        }
+        var points: [ChartPoint] = []
+        for index in buckets.keys.sorted() {
+            let runs = buckets[index] ?? []
+            let center = startT + (Double(index) + 0.5) * width
+            for run in runs {
+                // Cubeta sin reset: su centro (como siempre). Con reset: la hora media de cada tramo.
+                let t = runs.count == 1 ? center : (run.first + run.last) / 2
+                points.append(ChartPoint(t: t, s: run.s, w: run.w))
+            }
+        }
+        if let latest = inRange.last, !points.isEmpty {
+            points[points.count - 1] = ChartPoint(t: latest.t, s: latest.s, w: latest.w)
         }
         var gain = 0.0
         for (previous, next) in zip(inRange, inRange.dropFirst()) where next.w > previous.w {
@@ -317,7 +342,7 @@ enum UsageMath {
             range: range,
             end: end,
             sampleCount: inRange.count,
-            points: buckets.keys.sorted().compactMap { buckets[$0] },
+            points: points,
             // Dos cubetas seguidas distan una; con una vacía de por medio ya hay un hueco real.
             gapLimit: max(maximumGap, 1.5 * width),
             peakShort: inRange.map(\.s).max() ?? 0,
