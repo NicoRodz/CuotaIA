@@ -177,6 +177,8 @@ final class Sparkline: NSView {
     var samples: [TimedSample] = [] { didSet { needsDisplay = true } }
     var windowEnd = Date() { didSet { needsDisplay = true } }
     var span = SystemHistory.window
+    /// Hueco que corta la línea; el Pulso usa 15 min porque su muestreo es de minutos, no de segundos.
+    var maxGap = TimeSeries.maxGap
 
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: 0, dy: 2)
@@ -187,7 +189,7 @@ final class Sparkline: NSView {
         base.lineWidth = 1
         base.stroke()
         let accent = NSColor.controlAccentColor
-        for segment in TimeSeries.segments(samples, end: windowEnd, window: span) where segment.count > 1 {
+        for segment in TimeSeries.segments(samples, end: windowEnd, window: span, maxGap: maxGap) where segment.count > 1 {
             let points = segment.map {
                 NSPoint(x: rect.minX + rect.width * CGFloat($0.x), y: rect.minY + rect.height * CGFloat($0.y))
             }

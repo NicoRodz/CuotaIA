@@ -5,9 +5,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var status: StatusBarController?
     var ports: PortsMenuController?
     var system: SystemStatsController?
+    /// La app siempre se registra para abrir al iniciar sesión; `--demo` no debe tocar eso.
+    var registersLogin = true
 
     /// Crea el controlador al terminar de iniciar la aplicación.
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if registersLogin { LoginItem().ensureRegistered() }
         status = StatusBarController(providers: Accounts.providers())
         ports = PortsMenuController()
         system = SystemStatsController()
@@ -166,25 +169,52 @@ func render(_ path: String) -> Int {
         availability: .noAccount("sin cuenta")
     )
     let codex = RenderProvider(id: "codex", displayName: "Codex", badge: "X")
+    // Reloj fijo y ritmos fijados: la marca de ritmo y las líneas de proyección dependen de `now`.
+    let hour: TimeInterval = 3_600
     let snapshots: [String: Snapshot] = [
         "claude": Snapshot(
             plan: "team",
-            // 0% a propósito: un utilization de 0.0 debe verse como "0%", nunca como "?" (requisito 4).
-            short: QuotaWindow(percent: 0, resetsAt: now.addingTimeInterval(5 * 3_600)),
-            week: QuotaWindow(percent: 67, resetsAt: now.addingTimeInterval(3 * 86_400)),
-            details: [QuotaDetail(label: "Fable", percent: 4)]
+            // 62 % a 2 h 20 min del reset con 33 pp/h: se agota antes del reset ("Se agota en ...").
+            short: QuotaWindow(percent: 62, resetsAt: now.addingTimeInterval(2.33 * hour)),
+            // 58 % con 64 % de la semana transcurrida: proyecta ~90 % (naranja).
+            week: QuotaWindow(percent: 58, resetsAt: now.addingTimeInterval(2.5 * 86_400)),
+            details: [QuotaDetail(label: "Fable", percent: 4)],
+            fetchedAt: now.addingTimeInterval(-120)
         ),
         "claude-kavero": Snapshot(error: QuotaError("sin cuenta")),
+        // Dato de hace 14 min (más de dos ciclos): reloj marcado. Semana a 9 h del reset con 30 %
+        // usado: "úsalo o piérdelo". 5 h a 4 %: bajo el mínimo, sin proyección.
         "codex": Snapshot(
             plan: "plus",
-            short: QuotaWindow(percent: 4, resetsAt: now.addingTimeInterval(5 * 3_600)),
-            week: QuotaWindow(percent: 14, resetsAt: now.addingTimeInterval(3 * 86_400))
+            short: QuotaWindow(percent: 4, resetsAt: now.addingTimeInterval(5 * hour)),
+            week: QuotaWindow(percent: 30, resetsAt: now.addingTimeInterval(9 * hour)),
+            fetchedAt: now.addingTimeInterval(-14 * 60)
         )
     ]
+    var context = PanelUI.Context(
+        now: now,
+        nextRead: now.addingTimeInterval(3 * 60 - 20),
+        shortRates: ["claude": 33],
+        cycle: 300
+    )
+    // Historial de 14 d de la cuenta principal, corrido para terminar en `now` (el reloj fijo de
+    // los fixtures no coincide con el de esta captura). Codex queda sin historial a propósito.
+    let shift = now.timeIntervalSince(UsageFixtures.now)
+    let history = (UsageFixtures.scenarios().first { $0.name == "14d-normal" }?.samples ?? []).map {
+        UsageSample(t: $0.t + shift, s: $0.s, w: $0.w, r: $0.r.map { $0 + shift }, wr: $0.wr.map { $0 + shift })
+    }
+    context.pulses["claude"] = UsageMath.pulse(
+        samples: history, now: now, fetchedAt: snapshots["claude"]?.fetchedAt
+    )
+    context.pulseSeries["claude"] = UsageMath.pulseSeries(samples: history, now: now)
+    context.pulses["codex"] = UsageMath.pulse(samples: [], now: now, fetchedAt: snapshots["codex"]?.fetchedAt)
     do {
         let outputs = try PanelUI.render(
             providers: [claude, kavero, codex],
             snapshots: snapshots,
+            context: context,
+            history: history,
+            historyRange: .week,
             to: URL(fileURLWithPath: path)
         )
         for output in outputs {
@@ -197,10 +227,39 @@ func render(_ path: String) -> Int {
     }
 }
 
+/// Matriz del historial: cada escenario de `UsageFixtures` en claro y oscuro, con reloj fijo.
+func renderMatrix(_ directory: String) -> Int {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let claude = RenderProvider(id: "claude", displayName: "Zeb", badge: "Z")
+    let folder = URL(fileURLWithPath: directory, isDirectory: true)
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    do {
+        for scenario in UsageFixtures.scenarios() {
+            let outputs = try PanelUI.render(
+                providers: [claude],
+                snapshots: ["claude": scenario.snapshot],
+                context: UsageFixtures.context(samples: scenario.samples, snapshot: scenario.snapshot),
+                history: scenario.samples,
+                historyRange: scenario.range,
+                to: folder.appendingPathComponent("\(scenario.name).png")
+            )
+            for output in outputs {
+                print("\(output.url.path) \(Int(output.size.width))x\(Int(output.size.height)) pt")
+            }
+        }
+        return 0
+    } catch {
+        fputs("render-matrix error: \(error)\n", stderr)
+        return 1
+    }
+}
+
 /// Arranca la app y abre el panel de inmediato, para revisar el vidrio real en pantalla.
 func demo() {
     let app = NSApplication.shared
     let delegate = AppDelegate()
+    delegate.registersLogin = false
     app.delegate = delegate
     app.setActivationPolicy(.accessory)
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
@@ -227,6 +286,10 @@ if args.count > 1 && args[1] == "--demo" {
     exit(Int32(simulate(args[2])))
 } else if args.count == 3 && args[1] == "--render" {
     exit(Int32(render(args[2])))
+} else if args.count == 3 && args[1] == "--render-matrix" {
+    exit(Int32(renderMatrix(args[2])))
+} else if args.count > 1 && args[1] == "--usage-selftest" {
+    exit(UsageSelfTest.run())
 } else if args.count > 1 && args[1].hasPrefix("--stats-") {
     exit(SystemStatsCLI.run(Array(args.dropFirst())))
 } else if args.count > 1 && args[1].hasPrefix("--ports-") {
