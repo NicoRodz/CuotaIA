@@ -37,6 +37,8 @@ enum UsageSelfTest {
         spare()
         text()
         footer()
+        pulse()
+        chart()
         samples()
         cache()
         login()
@@ -204,6 +206,133 @@ enum UsageSelfTest {
         check("pie: backoff dice la hora de reintento", retry.hasPrefix("Reintento a las ") && retry.count == "Reintento a las 00:00".count, retry)
         check("pie: error sin reintento futuro", UsageMath.footerText(now: now, nextRead: nil, retryAt: now.addingTimeInterval(-1), error: "sin conexión") == "sin conexión")
         check("pie: sin dato dice Leyendo", UsageMath.footerText(now: now, nextRead: nil, retryAt: nil, error: nil) == "Leyendo…")
+    }
+
+    // MARK: Pulso
+
+    /// Historial de `hours` h con una muestra cada 5 min que termina en `now`. `s` sube `step` pp por
+    /// muestra (`recentStep` en los últimos 30 min) y vuelve a 0 al llegar a 60: ese delta negativo es
+    /// un reset que el ritmo debe descartar.
+    private static func ramp(hours: Double, step: Double, recentStep: Double) -> [UsageSample] {
+        let count = Int(hours * 12)
+        var counter = 0.0
+        var out: [UsageSample] = []
+        for i in 0...count {
+            let t = now.timeIntervalSince1970 - Double(count - i) * 300
+            if i > 0 { counter += t > now.timeIntervalSince1970 - 1_800 ? recentStep : step }
+            out.append(UsageSample(t: t, s: counter.truncatingRemainder(dividingBy: 60), w: 0))
+        }
+        return out
+    }
+
+    private static func pulse() {
+        let fresh = now.addingTimeInterval(-60)
+        check("pulso: sin muestras dice sin lecturas recientes",
+              UsageMath.pulse(samples: [], now: now, fetchedAt: fresh) == .noReadings)
+        check("pulso: una muestra no alcanza (mínimo 2 en 30 min)",
+              UsageMath.pulse(samples: [sample(5, 10)], now: now, fetchedAt: fresh) == .noReadings)
+        check("pulso: muestras de hace más de 30 min no cuentan",
+              UsageMath.pulse(samples: [sample(50, 10), sample(40, 12)], now: now, fetchedAt: fresh) == .noReadings)
+        check("pulso: ritmo 0 es reposo",
+              UsageMath.pulse(samples: [sample(10, 40), sample(5, 40), sample(0, 40)], now: now, fetchedAt: fresh) == .resting)
+        // Con 2 muestras ya hay pulso: 5 pp en 5 min = 60 pp/h, sin historial para el múltiplo.
+        if case .active(let rate, let multiple)? = UsageMath.pulse(samples: [sample(5, 10), sample(0, 15)], now: now, fetchedAt: fresh) {
+            check("pulso: 2 muestras dan pp/h y no hay múltiplo", near(rate, 60) && multiple == nil, "\(rate) \(String(describing: multiple))")
+        } else { check("pulso: 2 muestras dan pp/h y no hay múltiplo", false) }
+        check("pulso: dato de más de 30 min oculta la fila",
+              UsageMath.pulse(samples: [sample(5, 10), sample(0, 15)], now: now, fetchedAt: now.addingTimeInterval(-31 * 60)) == nil)
+        check("pulso: dato de 30 min aún se muestra",
+              UsageMath.pulse(samples: [sample(5, 10), sample(0, 15)], now: now, fetchedAt: now.addingTimeInterval(-30 * 60)) != nil)
+        check("pulso: todos los deltas son resets = sin lecturas",
+              UsageMath.pulse(samples: [sample(10, 50), sample(5, 3)], now: now, fetchedAt: fresh) == .noReadings)
+
+        // Múltiplo: 30 h a 12 pp/h (con resets al pasar de 60) y los últimos 30 min a 24 pp/h.
+        let long = ramp(hours: 30, step: 1, recentStep: 2)
+        check("habitual: la mediana de ritmos activos es 12 pp/h", near(UsageMath.habitualRate(samples: long, now: now), 12), "\(String(describing: UsageMath.habitualRate(samples: long, now: now)))")
+        if case .active(let rate, let multiple)? = UsageMath.pulse(samples: long, now: now, fetchedAt: fresh) {
+            check("pulso: ritmo actual 24 pp/h", near(rate, 24), "\(rate)")
+            check("pulso: 2,0× habitual", near(multiple, 2), "\(String(describing: multiple))")
+        } else { check("pulso: ritmo y múltiplo con 30 h de historial", false) }
+        let short = ramp(hours: 23, step: 1, recentStep: 2)
+        check("habitual: con 23 h de historial no hay múltiplo", UsageMath.habitualRate(samples: short, now: now) == nil)
+        if case .active(_, let multiple)? = UsageMath.pulse(samples: short, now: now, fetchedAt: fresh) {
+            check("pulso: sin 24 h de historial se omite el múltiplo", multiple == nil)
+        } else { check("pulso: sin 24 h de historial se omite el múltiplo", false) }
+        let exact = ramp(hours: 24, step: 1, recentStep: 2)
+        check("habitual: con 24 h justas ya hay múltiplo", UsageMath.habitualRate(samples: exact, now: now) != nil)
+        check("habitual: un historial de puro reposo no tiene mediana", UsageMath.habitualRate(samples: ramp(hours: 30, step: 0, recentStep: 0), now: now) == nil)
+        check("pulso: texto 33 pp/h", UsageMath.rateText(33.4) == "33 pp/h", UsageMath.rateText(33.4))
+        check("pulso: texto 4,5 pp/h con coma", UsageMath.rateText(4.5) == "4,5 pp/h", UsageMath.rateText(4.5))
+        check("pulso: texto 2,1× habitual", UsageMath.multipleText(2.14) == "2,1× habitual", UsageMath.multipleText(2.14))
+        check("pulso: sparkline de 3 h recorta las muestras viejas", UsageMath.pulseSeries(samples: ramp(hours: 6, step: 1, recentStep: 1), now: now).count == 37)
+    }
+
+    // MARK: Historial
+
+    /// Muestras cada 5 min entre `from` y `to` (horas antes de `now`), con `s` y `w` dados.
+    private static func run(from: Double, to: Double, s: (Double) -> Double = { _ in 20 }, w: (Double) -> Double = { _ in 30 }) -> [UsageSample] {
+        var out: [UsageSample] = []
+        var h = from
+        while h >= to {
+            out.append(UsageSample(t: now.timeIntervalSince1970 - h * 3_600, s: s(h), w: w(h)))
+            h -= 5.0 / 60
+        }
+        return out
+    }
+
+    private static func chart() {
+        // 14 d a 5 min = 4.033 muestras: ≤ 148 puntos en cada rango.
+        let big = run(from: 14 * 24, to: 0)
+        for range in UsageMath.ChartRange.allCases {
+            let series = UsageMath.reduce(samples: big, end: now, range: range)
+            check("gráfico: \(range.title) se reduce a ≤ 148 puntos", series.points.count <= 148 && series.points.count > 100, "\(series.points.count)")
+        }
+        // Un pico de una sola muestra no puede perderse al reducir (máximo por cubeta, no promedio).
+        var spiky = run(from: 14 * 24, to: 0, s: { _ in 10 })
+        spiky[2_000] = UsageSample(t: spiky[2_000].t, s: 97, w: spiky[2_000].w)
+        let spikySeries = UsageMath.reduce(samples: spiky, end: now, range: .fortnight)
+        check("gráfico: el pico de 97 sobrevive a la reducción", spikySeries.points.contains { $0.s == 97 } && spikySeries.peakShort == 97)
+        let times = spikySeries.points.map(\.t)
+        check("gráfico: los puntos quedan en orden de tiempo", times == times.sorted())
+
+        // Huecos: 8 h sin muestras corta la línea en 2 tramos, en cualquier rango; no se interpola.
+        let gapped = run(from: 20, to: 14) + run(from: 6, to: 0)
+        for range in [UsageMath.ChartRange.day, .week] {
+            let segments = UsageMath.reduce(samples: gapped, end: now, range: range).segments
+            check("hueco: 8 h corta el tramo en 2 (\(range.title))", segments.count == 2, "\(segments.count)")
+            if segments.count == 2 {
+                let bridged = segments[1].first!.t - segments[0].last!.t
+                check("hueco: ningún tramo une los extremos del hueco (\(range.title))", bridged > 5 * 3_600, "\(bridged)")
+            }
+        }
+        check("hueco: sin huecos queda un solo tramo", UsageMath.reduce(samples: run(from: 20, to: 0), end: now, range: .day).segments.count == 1)
+        let tiny = run(from: 10, to: 9.9) + run(from: 9.5, to: 0) // 24 min de hueco con 5 min de cadencia
+        check("hueco: 24 min también corta en 24 h", UsageMath.reduce(samples: tiny, end: now, range: .day).segments.count == 2)
+        let brief = run(from: 10, to: 5) + run(from: 4.9, to: 0) // sin hueco real
+        check("hueco: una cadencia normal no corta", UsageMath.reduce(samples: brief, end: now, range: .day).segments.count == 1)
+        check("hueco: tramos en crudo se parten por gapLimit", UsageMath.chartSegments(
+            [UsageMath.ChartPoint(t: 0, s: 1, w: 1), UsageMath.ChartPoint(t: 100, s: 1, w: 1), UsageMath.ChartPoint(t: 5_000, s: 1, w: 1)],
+            gapLimit: 900).map(\.count) == [2, 1])
+
+        // Reset a mitad de rango: la caída queda (diente de sierra), no se aplana ni se interpola.
+        let resetting = run(from: 20, to: 0, s: { $0 > 10 ? 85 - ($0 - 10) * 0.5 : 2 + (10 - $0) * 0.5 }, w: { $0 > 10 ? 60 : 3 })
+        let resetSeries = UsageMath.reduce(samples: resetting, end: now, range: .day)
+        let drops = zip(resetSeries.points, resetSeries.points.dropFirst()).filter { $1.s < $0.s - 50 }.count
+        check("reset: la caída de 5 h queda en el gráfico", drops == 1, "\(drops)")
+        check("reset: el pico de 5 h es el máximo previo al reset", near(resetSeries.peakShort, 85, 0.01), "\(resetSeries.peakShort)")
+        // Semana +N pp: suma de deltas positivos; el reset (60 → 3) no resta.
+        let ramping = run(from: 20, to: 0, s: { _ in 5 }, w: { $0 > 10 ? 60 + (20 - $0) : 3 + (10 - $0) })
+        let gain = UsageMath.reduce(samples: ramping, end: now, range: .day).weekGain
+        check("resumen: semana suma deltas positivos y descarta el reset", near(gain, 10 + 10, 0.5), "\(gain)")
+        check("resumen: texto", UsageMath.reduce(samples: ramping, end: now, range: .day).summary == "Pico 5 h 5 % · Semana +20 pp", "\(String(describing: UsageMath.reduce(samples: ramping, end: now, range: .day).summary))")
+
+        // Juntando historial: menos de 3 muestras en el rango.
+        let two = run(from: 0.2, to: 0.1)
+        check("juntando: 2 muestras no se dibujan", UsageMath.reduce(samples: two, end: now, range: .day).isGathering && UsageMath.reduce(samples: two, end: now, range: .day).summary == nil)
+        check("juntando: 3 muestras sí", !UsageMath.reduce(samples: run(from: 0.3, to: 0.1), end: now, range: .day).isGathering)
+        check("juntando: sin muestras", UsageMath.reduce(samples: [], end: now, range: .week).isGathering)
+        check("juntando: lo que está fuera del rango no cuenta", UsageMath.reduce(samples: run(from: 60, to: 40), end: now, range: .day).isGathering)
+        check("rangos: títulos y duraciones", UsageMath.ChartRange.allCases.map(\.title) == ["24 h", "7 d", "14 d"] && UsageMath.ChartRange.week.seconds == 7 * day)
     }
 
     // MARK: muestras r / wr y detector

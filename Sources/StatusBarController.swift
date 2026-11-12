@@ -168,12 +168,22 @@ final class StatusBarController: NSObject {
     private func panelContext() -> PanelUI.Context {
         let now = Date()
         var rates: [String: Double] = [:]
+        var pulses: [String: UsageMath.Pulse] = [:]
+        var series: [String: [TimedSample]] = [:]
         for provider in providers {
-            if let rate = UsageMath.recentRate(samples: history(for: provider).samples, now: now) {
+            let samples = history(for: provider).samples
+            if let rate = UsageMath.recentRate(samples: samples, now: now) {
                 rates[provider.id] = rate
             }
+            if let pulse = UsageMath.pulse(samples: samples, now: now, fetchedAt: snapshots[provider.id]?.fetchedAt) {
+                pulses[provider.id] = pulse
+                series[provider.id] = UsageMath.pulseSeries(samples: samples, now: now)
+            }
         }
-        return PanelUI.Context(now: now, nextRead: timer?.fireDate, shortRates: rates, cycle: baseInterval)
+        return PanelUI.Context(
+            now: now, nextRead: timer?.fireDate, shortRates: rates, cycle: baseInterval,
+            pulses: pulses, pulseSeries: series
+        )
     }
 
     /// Construye la representación compacta de los porcentajes en la barra.

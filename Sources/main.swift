@@ -191,17 +191,30 @@ func render(_ path: String) -> Int {
             fetchedAt: now.addingTimeInterval(-14 * 60)
         )
     ]
-    let context = PanelUI.Context(
+    var context = PanelUI.Context(
         now: now,
         nextRead: now.addingTimeInterval(3 * 60 - 20),
         shortRates: ["claude": 33],
         cycle: 300
     )
+    // Historial de 14 d de la cuenta principal, corrido para terminar en `now` (el reloj fijo de
+    // los fixtures no coincide con el de esta captura). Codex queda sin historial a propósito.
+    let shift = now.timeIntervalSince(UsageFixtures.now)
+    let history = (UsageFixtures.scenarios().first { $0.name == "14d-normal" }?.samples ?? []).map {
+        UsageSample(t: $0.t + shift, s: $0.s, w: $0.w, r: $0.r.map { $0 + shift }, wr: $0.wr.map { $0 + shift })
+    }
+    context.pulses["claude"] = UsageMath.pulse(
+        samples: history, now: now, fetchedAt: snapshots["claude"]?.fetchedAt
+    )
+    context.pulseSeries["claude"] = UsageMath.pulseSeries(samples: history, now: now)
+    context.pulses["codex"] = UsageMath.pulse(samples: [], now: now, fetchedAt: snapshots["codex"]?.fetchedAt)
     do {
         let outputs = try PanelUI.render(
             providers: [claude, kavero, codex],
             snapshots: snapshots,
             context: context,
+            history: history,
+            historyRange: .week,
             to: URL(fileURLWithPath: path)
         )
         for output in outputs {
@@ -210,6 +223,34 @@ func render(_ path: String) -> Int {
         return 0
     } catch {
         fputs("render error: \(error)\n", stderr)
+        return 1
+    }
+}
+
+/// Matriz del historial: cada escenario de `UsageFixtures` en claro y oscuro, con reloj fijo.
+func renderMatrix(_ directory: String) -> Int {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let claude = RenderProvider(id: "claude", displayName: "Zeb", badge: "Z")
+    let folder = URL(fileURLWithPath: directory, isDirectory: true)
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    do {
+        for scenario in UsageFixtures.scenarios() {
+            let outputs = try PanelUI.render(
+                providers: [claude],
+                snapshots: ["claude": scenario.snapshot],
+                context: UsageFixtures.context(samples: scenario.samples, snapshot: scenario.snapshot),
+                history: scenario.samples,
+                historyRange: scenario.range,
+                to: folder.appendingPathComponent("\(scenario.name).png")
+            )
+            for output in outputs {
+                print("\(output.url.path) \(Int(output.size.width))x\(Int(output.size.height)) pt")
+            }
+        }
+        return 0
+    } catch {
+        fputs("render-matrix error: \(error)\n", stderr)
         return 1
     }
 }
@@ -245,6 +286,8 @@ if args.count > 1 && args[1] == "--demo" {
     exit(Int32(simulate(args[2])))
 } else if args.count == 3 && args[1] == "--render" {
     exit(Int32(render(args[2])))
+} else if args.count == 3 && args[1] == "--render-matrix" {
+    exit(Int32(renderMatrix(args[2])))
 } else if args.count > 1 && args[1] == "--usage-selftest" {
     exit(UsageSelfTest.run())
 } else if args.count > 1 && args[1].hasPrefix("--stats-") {

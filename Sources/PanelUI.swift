@@ -58,6 +58,25 @@ final class PanelUI: NSObject {
         var nextRead: Date?
         var shortRates: [String: Double] = [:]
         var cycle: TimeInterval = 300
+        /// Pulso de cada cuenta (nil o ausente = la fila se oculta) y sus últimas 3 h de `s`.
+        var pulses: [String: UsageMath.Pulse] = [:]
+        var pulseSeries: [String: [TimedSample]] = [:]
+    }
+
+    /// Estado del bloque Historial. Vive en `UserDefaults`: abierto por defecto.
+    static let historyOpenKey = "historialAbierto"
+    static let historyRangeKey = "historialRango"
+
+    static var historyOpen: Bool {
+        get { UserDefaults.standard.object(forKey: historyOpenKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: historyOpenKey) }
+    }
+
+    static var historyRange: UsageMath.ChartRange {
+        get {
+            UsageMath.ChartRange(rawValue: UserDefaults.standard.integer(forKey: historyRangeKey)) ?? .day
+        }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: historyRangeKey) }
     }
 
     var onRefresh: (() -> Void)?
@@ -66,6 +85,14 @@ final class PanelUI: NSObject {
     private var lastContext = Context(now: Date())
     /// Proyecciones en rojo: la histéresis del color necesita recordar la lectura anterior.
     private var overLatch = Set<String>()
+    /// Historial reducido de la cuenta que muestra el bloque Historial, por rango. Se lee del jsonl
+    /// una vez al abrir (y al llegar una lectura nueva), en cola de fondo.
+    private var historySeries: [UsageMath.ChartRange: UsageMath.ChartSeries]?
+    private var historyGeneration = 0
+    /// Rango elegido en la selección actual (en memoria; se persiste al cambiarlo).
+    private var historyRange = PanelUI.historyRange
+    /// Solo el renderizador lo fija, para no depender de las preferencias del usuario.
+    private var historyOpenOverride: Bool?
     private let glass: NSView
     private let content = NSStackView()
     private var presenter: PanelPresenter?
@@ -87,6 +114,7 @@ final class PanelUI: NSObject {
 
     /// Abre el panel centrado y separado del botón de la barra de estado.
     func show(relativeTo button: NSView, item: NSStatusItem) {
+        reloadHistory()
         tick()
         presenter?.show(relativeTo: button, item: item)
     }
@@ -98,6 +126,37 @@ final class PanelUI: NSObject {
         lastContext = context
         populate(providers: providers, snapshots: snapshots, context: context)
         layoutPanel()
+        if isOpen { reloadHistory() }
+    }
+
+    /// Cuenta cuyo historial muestra el bloque: la primera tarjeta visible.
+    private func historyProvider(providers: [QuotaProvider], snapshots: [String: Snapshot]) -> QuotaProvider? {
+        providers.first {
+            if case .notInstalled = $0.availability { return false }
+            return snapshots[$0.id] != nil
+        }
+    }
+
+    /// Lee el jsonl fuera del hilo principal y lo reduce a ≤148 puntos por rango. Una generación
+    /// descarta respuestas que llegan después de otra petición más nueva.
+    private func reloadHistory() {
+        guard let provider = historyProvider(providers: lastProviders, snapshots: lastSnapshots) else { return }
+        historyGeneration += 1
+        let generation = historyGeneration
+        let id = provider.id
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let samples = UsageHistory(id: id, readOnly: true).samples
+            let end = Date()
+            var series: [UsageMath.ChartRange: UsageMath.ChartSeries] = [:]
+            for range in UsageMath.ChartRange.allCases {
+                series[range] = UsageMath.reduce(samples: samples, end: end, range: range)
+            }
+            DispatchQueue.main.async {
+                guard let self = self, generation == self.historyGeneration else { return }
+                self.historySeries = series
+                self.tick()
+            }
+        }
     }
 
     /// Redibuja con el reloj actual ("hace 2 min", cuenta atrás del pie, marca de ritmo) sin
@@ -128,7 +187,11 @@ final class PanelUI: NSObject {
             if index > 0 { content.addArrangedSubview(separator()) }
             content.addArrangedSubview(card(provider: provider, snapshot: snapshot, context: context))
         }
-        if !shown.isEmpty { content.addArrangedSubview(separator()) }
+        if !shown.isEmpty {
+            content.addArrangedSubview(separator())
+            content.addArrangedSubview(historyBlock(context: context))
+            content.addArrangedSubview(separator())
+        }
         content.addArrangedSubview(footer(providers: shown, snapshots: snapshots, context: context, refreshAncla: refreshAncla))
     }
 
@@ -137,6 +200,9 @@ final class PanelUI: NSObject {
         providers: [QuotaProvider],
         snapshots: [String: Snapshot],
         context: Context,
+        history: [UsageSample] = [],
+        historyRange: UsageMath.ChartRange = .day,
+        historyOpen: Bool = true,
         to url: URL
     ) throws
         -> [(url: URL, size: NSSize)] {
@@ -148,6 +214,15 @@ final class PanelUI: NSObject {
             let appearance = NSAppearance(named: name)!
             let root = PanelChrome.makeRoot(glass: false, appearance: appearance)
             let ui = PanelUI(glass: root)
+            ui.lastProviders = providers
+            // Ni el rango ni el plegado se leen de las preferencias reales: la captura es determinista.
+            ui.historyRange = historyRange
+            ui.historyOpenOverride = historyOpen
+            var series: [UsageMath.ChartRange: UsageMath.ChartSeries] = [:]
+            for range in UsageMath.ChartRange.allCases {
+                series[range] = UsageMath.reduce(samples: history, end: context.now, range: range)
+            }
+            ui.historySeries = series
             ui.populate(providers: providers, snapshots: snapshots, context: context)
             let output = PanelChrome.renderURL(from: url, suffix: suffix)
             let size = try PanelChrome.snapshotPNG(root: root, appearance: appearance, to: output)
@@ -187,7 +262,105 @@ final class PanelUI: NSObject {
             )
         }
         for detail in snapshot.details { box.addArrangedSubview(detailRow(detail)) }
+        if snapshot.short != nil, let pulse = context.pulses[provider.id] {
+            box.addArrangedSubview(pulseRow(pulse, series: context.pulseSeries[provider.id] ?? [], context: context))
+        }
         return box
+    }
+
+    /// Fila Pulso: ritmo actual en pp/h de la ventana de 5 h, sparkline de 3 h y el múltiplo contra
+    /// el ritmo habitual (solo con 24 h o más de historial).
+    private func pulseRow(_ pulse: UsageMath.Pulse, series: [TimedSample], context: Context) -> NSView {
+        let row = horizontal()
+        let spark = Sparkline()
+        spark.samples = series
+        spark.windowEnd = context.now
+        spark.span = UsageMath.pulseSparkSpan
+        spark.maxGap = UsageMath.maximumGap
+        spark.translatesAutoresizingMaskIntoConstraints = false
+        spark.heightAnchor.constraint(equalToConstant: 16).isActive = true
+        spark.widthAnchor.constraint(equalToConstant: 96).isActive = true
+        switch pulse {
+        case .noReadings:
+            row.addArrangedSubview(label("Pulso: sin lecturas recientes", size: 11, color: .tertiaryLabelColor))
+        case .resting:
+            row.addArrangedSubview(label("Pulso", size: 11, color: .secondaryLabelColor))
+            row.addArrangedSubview(label("en reposo", size: 11, mono: true))
+            row.setCustomSpacing(8, after: row.arrangedSubviews[1])
+            row.addArrangedSubview(spark)
+        case .active(let rate, let multiple):
+            row.addArrangedSubview(label("Pulso", size: 11, color: .secondaryLabelColor))
+            row.addArrangedSubview(label(UsageMath.rateText(rate), size: 11, mono: true))
+            row.setCustomSpacing(8, after: row.arrangedSubviews[1])
+            row.addArrangedSubview(spark)
+            row.addArrangedSubview(expander())
+            if let multiple = multiple {
+                row.addArrangedSubview(label(UsageMath.multipleText(multiple), size: 11, color: .tertiaryLabelColor, mono: true))
+            }
+        }
+        return row
+    }
+
+    // MARK: Historial
+
+    /// Bloque plegable: encabezado de 24 pt (título y selector de rango), gráfico y resumen.
+    private func historyBlock(context: Context) -> NSView {
+        let open = historyOpenOverride ?? PanelUI.historyOpen
+        let box = vertical(spacing: 6)
+        let header = horizontal()
+        header.translatesAutoresizingMaskIntoConstraints = false
+        header.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        let toggle = NSButton(title: "", target: self, action: #selector(toggleHistory))
+        toggle.isBordered = false
+        toggle.attributedTitle = NSAttributedString(
+            string: (open ? "▾ " : "▸ ") + "Historial",
+            attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.labelColor]
+        )
+        header.addArrangedSubview(toggle)
+        header.addArrangedSubview(expander())
+        if open {
+            for range in UsageMath.ChartRange.allCases {
+                let selected = range == historyRange
+                let button = NSButton(title: "", target: self, action: #selector(selectRange(_:)))
+                button.isBordered = false
+                button.tag = range.rawValue
+                button.attributedTitle = NSAttributedString(
+                    string: range.title,
+                    attributes: [
+                        .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: selected ? .semibold : .regular),
+                        .foregroundColor: selected ? NSColor.labelColor : NSColor.tertiaryLabelColor
+                    ]
+                )
+                header.addArrangedSubview(button)
+            }
+        }
+        box.addArrangedSubview(header)
+        guard open else { return box }
+
+        let chart = HistoryChartView()
+        chart.series = historySeries?[historyRange]
+        chart.end = context.now
+        chart.translatesAutoresizingMaskIntoConstraints = false
+        chart.heightAnchor.constraint(equalToConstant: HistoryChartView.height).isActive = true
+        chart.widthAnchor.constraint(equalToConstant: PanelUI.rowWidth).isActive = true
+        box.addArrangedSubview(chart)
+        // Con la línea vacía el panel no cambia de alto al llegar el resumen.
+        box.addArrangedSubview(
+            label(chart.series?.summary ?? " ", size: 11, color: .secondaryLabelColor, mono: true)
+        )
+        return box
+    }
+
+    @objc private func toggleHistory() {
+        PanelUI.historyOpen.toggle()
+        tick()
+    }
+
+    @objc private func selectRange(_ sender: NSButton) {
+        guard let range = UsageMath.ChartRange(rawValue: sender.tag) else { return }
+        historyRange = range
+        PanelUI.historyRange = range
+        tick()
     }
 
     /// Plan de la cuenta y antigüedad del dato. Pasados dos ciclos sin renovarse, el reloj se
@@ -402,12 +575,12 @@ final class PanelUI: NSObject {
     ) -> NSView {
         let box = vertical(spacing: 10)
 
-        // El interruptor del anclaje está fuera del panel a propósito mientras se evalúa la
-        // función. La vía en uso es el LaunchAgent del extra, y tener las dos disponibles
-        // invita a dejar dos escritores sobre el mismo estado en disco, lo que ensucia la
-        // única evidencia que sirve para decidir: el log de anclajes. La línea de estado sí
-        // se queda, porque responde la pregunta que el panel no podía responder — si el
-        // anclaje está activo y por cuál vía. `toggleAncla` sigue disponible para reponerlo.
+        // El panel no tiene interruptor del anclaje a propósito mientras se evalúa la función. La
+        // vía en uso es el LaunchAgent del extra, y tener las dos disponibles invita a dejar dos
+        // escritores sobre el mismo estado en disco, lo que ensucia la única evidencia que sirve
+        // para decidir: el log de anclajes. La línea de estado sí se queda, porque responde la
+        // pregunta que el panel no podía responder: si el anclaje está activo y por cuál vía.
+        // `toggleAncla` sigue disponible para reponerlo.
         box.addArrangedSubview(anclaEstado(refresh: refreshAncla))
 
         let actions = horizontal()
@@ -439,9 +612,9 @@ final class PanelUI: NSObject {
 
     /// Línea que dice por cuál de las dos vías está activo el anclaje.
     ///
-    /// El interruptor de arriba solo refleja la vía nativa; el LaunchAgent del script vive fuera de
-    /// `UserDefaults` y no aparece ahí. Sin esta línea, quien tiene el agente cargado ve el
-    /// interruptor apagado y concluye que la rejilla no se está sosteniendo.
+    /// La preferencia de la app solo refleja la vía nativa; el LaunchAgent del script vive fuera de
+    /// `UserDefaults`. Sin esta línea, quien tiene el agente cargado concluiría que la rejilla no
+    /// se está sosteniendo.
     private func anclaEstado(refresh: Bool) -> NSTextField {
         let estado = VentanaAncla.estadoConocido
         let field = label(

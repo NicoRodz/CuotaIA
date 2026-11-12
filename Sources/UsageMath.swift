@@ -73,11 +73,13 @@ enum UsageMath {
     /// Ritmo de `s` en pp/h sobre los últimos 30 min. Suma los deltas no negativos entre muestras
     /// consecutivas y los divide por el tiempo que cubren. Un delta negativo es un reset de la
     /// ventana y se descarta; un hueco mayor a 15 min corta el tramo. Nil con menos de 3 muestras.
-    static func recentRate(samples: [UsageSample], now: Date) -> Double? {
+    static func recentRate(
+        samples: [UsageSample], now: Date, minimumSamples: Int = rateMinimumSamples
+    ) -> Double? {
         let end = now.timeIntervalSince1970
         let start = end - rateWindow
         let recent = samples.filter { $0.t >= start && $0.t <= end }.sorted { $0.t < $1.t }
-        guard recent.count >= rateMinimumSamples else { return nil }
+        guard recent.count >= minimumSamples else { return nil }
         var gained = 0.0
         var covered = 0.0
         for (previous, next) in zip(recent, recent.dropFirst()) {
@@ -149,6 +151,194 @@ enum UsageMath {
             return Projection(kind: .runout(after: left, at: now.addingTimeInterval(left)), level: level)
         }
         return Projection(kind: .reach(percent: projected), level: level)
+    }
+
+    // MARK: Pulso
+
+    /// Lo que dice la fila Pulso de la tarjeta.
+    enum Pulse: Equatable {
+        /// Menos de 2 muestras en 30 min (o ninguna con tramo válido): "sin lecturas recientes".
+        case noReadings
+        /// Ritmo 0: "en reposo".
+        case resting
+        /// pp/h de la ventana de 5 h; `multiple` es el cociente contra el ritmo habitual, y es nil
+        /// con menos de 24 h de historial.
+        case active(rate: Double, multiple: Double?)
+    }
+
+    /// Cuánto historial hace falta antes de comparar contra el ritmo habitual.
+    static let habitualMinimumHistory: TimeInterval = 24 * 3_600
+    /// Cubetas de ritmo activo mínimas para que la mediana signifique algo.
+    static let habitualMinimumBuckets = 6
+    /// Alcance de la mini-gráfica del Pulso.
+    static let pulseSparkSpan: TimeInterval = 3 * 3_600
+
+    /// Pulso de la ventana de 5 h. Nil (la fila se oculta) con un dato de más de 30 min.
+    static func pulse(samples: [UsageSample], now: Date, fetchedAt: Date?) -> Pulse? {
+        if let fetchedAt = fetchedAt, now.timeIntervalSince(fetchedAt) > staleAfter { return nil }
+        guard let rate = recentRate(samples: samples, now: now, minimumSamples: 2) else {
+            return .noReadings
+        }
+        guard rate > 0 else { return .resting }
+        var multiple: Double?
+        if let habitual = habitualRate(samples: samples, now: now), habitual > 0 {
+            multiple = rate / habitual
+        }
+        return .active(rate: rate, multiple: multiple)
+    }
+
+    /// Mediana de los ritmos activos (> 0) del historial, en pp/h, por cubetas de 30 min. Deja fuera
+    /// los últimos 30 min (el ritmo actual no se compara consigo mismo). Nil con menos de 24 h de
+    /// historial o con muy pocas cubetas activas.
+    static func habitualRate(samples: [UsageSample], now: Date) -> Double? {
+        let sorted = samples.sorted { $0.t < $1.t }
+        let end = now.timeIntervalSince1970
+        guard let first = sorted.first, end - first.t >= habitualMinimumHistory else { return nil }
+        let cutoff = end - rateWindow
+        var gained: [Int: Double] = [:], covered: [Int: Double] = [:], pairs: [Int: Int] = [:]
+        for (previous, next) in zip(sorted, sorted.dropFirst()) {
+            let seconds = next.t - previous.t
+            let delta = next.s - previous.s
+            guard seconds > 0, seconds <= maximumGap, delta >= 0, next.t <= cutoff else { continue }
+            let key = Int((next.t / rateWindow).rounded(.down))
+            gained[key, default: 0] += delta
+            covered[key, default: 0] += seconds
+            pairs[key, default: 0] += 1
+        }
+        let rates = covered.compactMap { key, seconds -> Double? in
+            guard (pairs[key] ?? 0) >= 2, seconds > 0 else { return nil }
+            let rate = (gained[key] ?? 0) / (seconds / 3_600)
+            return rate > 0 ? rate : nil
+        }
+        guard rates.count >= habitualMinimumBuckets else { return nil }
+        let ordered = rates.sorted()
+        let middle = ordered.count / 2
+        return ordered.count.isMultiple(of: 2) ? (ordered[middle - 1] + ordered[middle]) / 2 : ordered[middle]
+    }
+
+    /// `s` de las últimas 3 h, para el sparkline del Pulso.
+    static func pulseSeries(samples: [UsageSample], now: Date) -> [TimedSample] {
+        let end = now.timeIntervalSince1970
+        return samples
+            .filter { $0.t >= end - pulseSparkSpan && $0.t <= end }
+            .sorted { $0.t < $1.t }
+            .map { TimedSample(date: Date(timeIntervalSince1970: $0.t), value: $0.s) }
+    }
+
+    static func decimal(_ value: Double, digits: Int) -> String {
+        String(format: "%.\(digits)f", locale: Locale(identifier: "es_CL"), value)
+    }
+
+    static func rateText(_ rate: Double) -> String {
+        (rate >= 10 ? decimal(rate, digits: 0) : decimal(rate, digits: 1)) + " pp/h"
+    }
+
+    /// "2,1× habitual".
+    static func multipleText(_ multiple: Double) -> String { decimal(multiple, digits: 1) + "× habitual" }
+
+    // MARK: Historial
+
+    /// Rango del gráfico.
+    enum ChartRange: Int, CaseIterable {
+        case day, week, fortnight
+
+        var seconds: TimeInterval {
+            switch self {
+            case .day: return 24 * 3_600
+            case .week: return 7 * 86_400
+            case .fortnight: return 14 * 86_400
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .day: return "24 h"
+            case .week: return "7 d"
+            case .fortnight: return "14 d"
+            }
+        }
+    }
+
+    /// Un punto del gráfico: lo que quedó de una cubeta (máximo de `s` y de `w`).
+    struct ChartPoint: Equatable {
+        let t: Double
+        let s: Double
+        let w: Double
+    }
+
+    /// Techo de puntos del gráfico: uno por cada 2 pt de ancho útil, aproximadamente.
+    static let chartMaxPoints = 148
+    /// Muestras mínimas en el rango para dibujar algo.
+    static let chartMinimumSamples = 3
+
+    struct ChartSeries {
+        let range: ChartRange
+        let end: Date
+        /// Muestras crudas dentro del rango, antes de reducir.
+        let sampleCount: Int
+        let points: [ChartPoint]
+        /// Un salto mayor a esto entre puntos consecutivos corta la línea.
+        let gapLimit: TimeInterval
+        let peakShort: Double
+        /// pp de semana consumidos en el rango: suma de deltas positivos de `w`.
+        let weekGain: Double
+
+        var isGathering: Bool { sampleCount < UsageMath.chartMinimumSamples }
+        var segments: [[ChartPoint]] { UsageMath.chartSegments(points, gapLimit: gapLimit) }
+        /// "Pico 5 h 88 % · Semana +9 pp"; nil mientras se junta historial.
+        var summary: String? {
+            if isGathering { return nil }
+            return "Pico 5 h \(UsageMath.decimal(peakShort, digits: 0)) % · Semana +\(UsageMath.decimal(weekGain, digits: 0)) pp"
+        }
+    }
+
+    /// Reduce las muestras del rango a un máximo de 148 puntos tomando el máximo por cubeta, para no
+    /// perder picos. Cada cubeta deja un punto en su centro; las vacías no dejan nada.
+    static func reduce(samples: [UsageSample], end: Date, range: ChartRange) -> ChartSeries {
+        let endT = end.timeIntervalSince1970
+        let startT = endT - range.seconds
+        let inRange = samples.filter { $0.t >= startT && $0.t <= endT }.sorted { $0.t < $1.t }
+        let width = range.seconds / Double(chartMaxPoints)
+        var buckets: [Int: ChartPoint] = [:]
+        for sample in inRange {
+            let index = min(chartMaxPoints - 1, Int((sample.t - startT) / width))
+            let center = startT + (Double(index) + 0.5) * width
+            if let current = buckets[index] {
+                buckets[index] = ChartPoint(t: center, s: max(current.s, sample.s), w: max(current.w, sample.w))
+            } else {
+                buckets[index] = ChartPoint(t: center, s: sample.s, w: sample.w)
+            }
+        }
+        var gain = 0.0
+        for (previous, next) in zip(inRange, inRange.dropFirst()) where next.w > previous.w {
+            gain += next.w - previous.w
+        }
+        return ChartSeries(
+            range: range,
+            end: end,
+            sampleCount: inRange.count,
+            points: buckets.keys.sorted().compactMap { buckets[$0] },
+            // Dos cubetas seguidas distan una; con una vacía de por medio ya hay un hueco real.
+            gapLimit: max(maximumGap, 1.5 * width),
+            peakShort: inRange.map(\.s).max() ?? 0,
+            weekGain: gain
+        )
+    }
+
+    /// Parte los puntos en tramos continuos: un salto mayor a `gapLimit` (Mac dormido) corta la
+    /// línea. Unir los extremos inventaría consumo que no ocurrió.
+    static func chartSegments(_ points: [ChartPoint], gapLimit: TimeInterval) -> [[ChartPoint]] {
+        var result: [[ChartPoint]] = []
+        var current: [ChartPoint] = []
+        for point in points {
+            if let last = current.last, point.t - last.t > gapLimit {
+                result.append(current)
+                current = []
+            }
+            current.append(point)
+        }
+        if !current.isEmpty { result.append(current) }
+        return result
     }
 
     // MARK: Texto

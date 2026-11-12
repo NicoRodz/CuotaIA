@@ -20,7 +20,7 @@ final class VentanaAncla {
     /// Clave de `UserDefaults`; sin valor guardado la función queda apagada.
     static let defaultsKey = "ventanaAnclaHabilitada"
 
-    /// Estado del interruptor, compartido entre el panel y este controlador.
+    /// Preferencia de anclaje en la app, compartida con el controlador (el panel ya no la expone).
     static var habilitada: Bool {
         get { UserDefaults.standard.bool(forKey: defaultsKey) }
         set { UserDefaults.standard.set(newValue, forKey: defaultsKey) }
@@ -364,16 +364,16 @@ final class VentanaAncla {
 
 /// Foto de quién está sosteniendo la rejilla, para que el panel pueda decirlo.
 ///
-/// Existe porque el anclaje puede venir por dos vías independientes: el interruptor de esta app
+/// Existe porque el anclaje puede venir por dos vías independientes: la preferencia de esta app
 /// (`VentanaAncla.habilitada`, en `UserDefaults`) y el LaunchAgent que instala
-/// `extras/ventana-ancla/instalar.sh`. El interruptor solo refleja la primera, así que con el
-/// LaunchAgent puesto y el interruptor apagado el panel afirmaba, de hecho, algo falso.
+/// `extras/ventana-ancla/instalar.sh`. La preferencia solo refleja la primera, así que sin esta
+/// línea quien tiene el agente cargado concluiría que la rejilla no se está sosteniendo.
 extension VentanaAncla {
     /// Label del LaunchAgent que instala el script de `extras/ventana-ancla`.
     static let agentLabel = "cl.claude.ventana-ancla"
 
     struct Estado {
-        /// El interruptor de la app está encendido.
+        /// La preferencia de la app (`habilitada`) está encendida; el panel ya no trae interruptor.
         let app: Bool
         /// El LaunchAgent está cargado en la sesión gráfica del usuario.
         let agente: Bool
@@ -382,22 +382,22 @@ extension VentanaAncla {
         /// Última línea `ANCLADA` del log, ya resumida.
         let ultimoAnclaje: String?
 
-        /// Texto tal como se muestra bajo el interruptor.
+        /// Texto tal como se muestra en la línea de estado del pie del panel.
         var texto: String {
             var lineas: [String] = []
             switch (app, agente) {
             case (true, true):
                 lineas.append(
-                    "Activo por dos vías: el interruptor de arriba y el agente de fondo. " +
+                    "Activo por dos vías: la preferencia de la app y el agente de fondo. " +
                         "No se duplican los mensajes de anclaje, porque ambos marcan y leen los " +
                         "mismos targets en ~/.claude/state/ventana-ancla.state."
                 )
             case (true, false):
-                lineas.append("Activo solo por el interruptor de arriba; el agente de fondo no está cargado.")
+                lineas.append("Activo solo por la preferencia de la app; el agente de fondo no está cargado.")
             case (false, true):
-                lineas.append("Activo solo por el agente de fondo; el interruptor de arriba está apagado.")
+                lineas.append("Activo solo por el agente de fondo; la preferencia de la app está apagada.")
             case (false, false):
-                lineas.append("Sin anclar: ni el interruptor de arriba ni el agente de fondo están activos.")
+                lineas.append("Sin anclar: ni la preferencia de la app ni el agente de fondo están activos.")
             }
             if hayLog {
                 lineas.append(ultimoAnclaje.map { "Último anclaje: \($0)." } ?? "Sin anclajes aún.")
@@ -498,7 +498,7 @@ extension VentanaAncla {
         return lineas
     }
 
-    /// Resume una línea `ANCLADA` del log en algo legible bajo el interruptor.
+    /// Resume una línea `ANCLADA` del log en algo legible para la línea de estado del panel.
     private static func resumen(_ line: String) -> String {
         var partes: [String] = []
         if let fecha = stampFormatter.date(from: String(line.prefix(19))) {
