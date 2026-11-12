@@ -10,8 +10,18 @@ final class ProgressView: NSView {
         didSet { needsDisplay = true }
     }
 
+    /// Fracción de la ventana ya transcurrida: dónde estaría el uso si fuera parejo.
+    var tickFraction: Double? {
+        didSet { needsDisplay = true }
+    }
+
+    /// Cuánto sobresale la marca de ritmo por arriba y por abajo de la barra. La vista se pide más
+    /// alta que la barra en esa cantidad para que la marca no se recorte.
+    static let tickOverhang: CGFloat = 2
+
     override func draw(_ dirtyRect: NSRect) {
-        let rect = NSRect(origin: .zero, size: bounds.size)
+        let inset = tickFraction == nil ? 0 : ProgressView.tickOverhang
+        let rect = NSRect(x: 0, y: inset, width: bounds.width, height: bounds.height - 2 * inset)
         NSColor.quaternaryLabelColor.setFill()
         NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3).fill()
 
@@ -22,10 +32,18 @@ final class ProgressView: NSView {
         case .critical: NSColor.systemRed.setFill()
         }
         NSBezierPath(
-            roundedRect: NSRect(x: 0, y: 0, width: width, height: rect.height),
+            roundedRect: NSRect(x: 0, y: rect.minY, width: width, height: rect.height),
             xRadius: 3,
             yRadius: 3
         ).fill()
+
+        // Marca de ritmo en `labelColor` (se lee sobre el relleno y sobre el fondo), resuelto aquí
+        // dentro de `draw` para que siga al tema.
+        if let fraction = tickFraction {
+            let x = min(max(rect.width * CGFloat(fraction), 1), rect.width - 1)
+            NSColor.labelColor.setFill()
+            NSRect(x: x - 1, y: 0, width: 2, height: bounds.height).fill()
+        }
     }
 }
 
@@ -33,8 +51,21 @@ final class ProgressView: NSView {
 final class PanelUI: NSObject {
     private static let rowWidth = PanelChrome.rowWidth
 
+    /// Lo que el panel necesita de afuera además de los snapshots: el reloj, cuándo toca la
+    /// próxima lectura y el ritmo reciente de cada cuenta (pp/h de la ventana de 5 h).
+    struct Context {
+        var now: Date
+        var nextRead: Date?
+        var shortRates: [String: Double] = [:]
+        var cycle: TimeInterval = 300
+    }
+
     var onRefresh: (() -> Void)?
-    private let login = LoginItem()
+    private var lastProviders: [QuotaProvider] = []
+    private var lastSnapshots: [String: Snapshot] = [:]
+    private var lastContext = Context(now: Date())
+    /// Proyecciones en rojo: la histéresis del color necesita recordar la lectura anterior.
+    private var overLatch = Set<String>()
     private let glass: NSView
     private let content = NSStackView()
     private var presenter: PanelPresenter?
@@ -56,16 +87,33 @@ final class PanelUI: NSObject {
 
     /// Abre el panel centrado y separado del botón de la barra de estado.
     func show(relativeTo button: NSView, item: NSStatusItem) {
+        tick()
         presenter?.show(relativeTo: button, item: item)
     }
 
     /// Reconstruye las tarjetas a partir de los snapshots más recientes.
-    func update(providers: [QuotaProvider], snapshots: [String: Snapshot]) {
-        populate(providers: providers, snapshots: snapshots)
+    func update(providers: [QuotaProvider], snapshots: [String: Snapshot], context: Context) {
+        lastProviders = providers
+        lastSnapshots = snapshots
+        lastContext = context
+        populate(providers: providers, snapshots: snapshots, context: context)
         layoutPanel()
     }
 
-    private func populate(providers: [QuotaProvider], snapshots: [String: Snapshot]) {
+    /// Redibuja con el reloj actual ("hace 2 min", cuenta atrás del pie, marca de ritmo) sin
+    /// volver a sondear el anclaje.
+    func tick() {
+        lastContext.now = Date()
+        populate(providers: lastProviders, snapshots: lastSnapshots, context: lastContext, refreshAncla: false)
+        layoutPanel()
+    }
+
+    private func populate(
+        providers: [QuotaProvider],
+        snapshots: [String: Snapshot],
+        context: Context,
+        refreshAncla: Bool = true
+    ) {
         content.arrangedSubviews.forEach {
             content.removeArrangedSubview($0)
             $0.removeFromSuperview()
@@ -78,14 +126,19 @@ final class PanelUI: NSObject {
         for (index, provider) in shown.enumerated() {
             guard let snapshot = snapshots[provider.id] else { continue }
             if index > 0 { content.addArrangedSubview(separator()) }
-            content.addArrangedSubview(card(provider: provider, snapshot: snapshot))
+            content.addArrangedSubview(card(provider: provider, snapshot: snapshot, context: context))
         }
         if !shown.isEmpty { content.addArrangedSubview(separator()) }
-        content.addArrangedSubview(footer())
+        content.addArrangedSubview(footer(providers: shown, snapshots: snapshots, context: context, refreshAncla: refreshAncla))
     }
 
     /// Captura la jerarquía de vistas del panel sin mostrar ninguna ventana.
-    static func render(providers: [QuotaProvider], snapshots: [String: Snapshot], to url: URL) throws
+    static func render(
+        providers: [QuotaProvider],
+        snapshots: [String: Snapshot],
+        context: Context,
+        to url: URL
+    ) throws
         -> [(url: URL, size: NSSize)] {
         // El panel dibuja el estado del anclaje desde la caché y la rellena de forma asíncrona. Acá
         // no hay run loop que reciba esa respuesta, así que se sondea en línea antes de capturar.
@@ -95,7 +148,7 @@ final class PanelUI: NSObject {
             let appearance = NSAppearance(named: name)!
             let root = PanelChrome.makeRoot(glass: false, appearance: appearance)
             let ui = PanelUI(glass: root)
-            ui.populate(providers: providers, snapshots: snapshots)
+            ui.populate(providers: providers, snapshots: snapshots, context: context)
             let output = PanelChrome.renderURL(from: url, suffix: suffix)
             let size = try PanelChrome.snapshotPNG(root: root, appearance: appearance, to: output)
             return (output, size)
@@ -106,11 +159,12 @@ final class PanelUI: NSObject {
         presenter?.layout()
     }
 
-    private func card(provider: QuotaProvider, snapshot: Snapshot) -> NSView {
+    private func card(provider: QuotaProvider, snapshot: Snapshot, context: Context) -> NSView {
         let box = vertical(spacing: 10)
         let title = horizontal()
         let name = label(provider.displayName, size: 14, weight: .semibold)
-        let plan = label(snapshot.plan ?? "", size: 11, color: .secondaryLabelColor)
+        let plan = label("", size: 11, color: .secondaryLabelColor)
+        plan.attributedStringValue = planAndAge(snapshot: snapshot, context: context)
         if let mark = iconView(for: provider) {
             title.addArrangedSubview(mark)
             title.setCustomSpacing(6, after: mark)
@@ -124,10 +178,42 @@ final class PanelUI: NSObject {
         if let status = statusMessage(provider: provider, snapshot: snapshot) {
             box.addArrangedSubview(label(status, size: 11, color: .tertiaryLabelColor))
         }
-        if let short = snapshot.short { box.addArrangedSubview(headline(short)) }
-        if let week = snapshot.week { box.addArrangedSubview(window("Semana", window: week)) }
+        if let short = snapshot.short {
+            box.addArrangedSubview(headline(short, provider: provider, snapshot: snapshot, context: context))
+        }
+        if let week = snapshot.week {
+            box.addArrangedSubview(
+                window("Semana", window: week, provider: provider, snapshot: snapshot, context: context)
+            )
+        }
         for detail in snapshot.details { box.addArrangedSubview(detailRow(detail)) }
         return box
+    }
+
+    /// Plan de la cuenta y antigüedad del dato. Pasados dos ciclos sin renovarse, el reloj se
+    /// marca (ícono y naranja): el porcentaje que se ve ya no es de ahora.
+    private func planAndAge(snapshot: Snapshot, context: Context) -> NSAttributedString {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        let result = NSMutableAttributedString()
+        func add(_ text: String, _ color: NSColor) {
+            result.append(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color]))
+        }
+        if let plan = snapshot.plan, !plan.isEmpty { add(plan, .secondaryLabelColor) }
+        guard let fetchedAt = snapshot.fetchedAt else { return result }
+        if result.length > 0 { add(" · ", .tertiaryLabelColor) }
+        let stale = UsageMath.isStale(fetchedAt: fetchedAt, now: context.now, cycle: context.cycle)
+        if stale, let symbol = NSImage(systemSymbolName: "clock", accessibilityDescription: "dato viejo") {
+            let attachment = NSTextAttachment()
+            attachment.image = symbol.withSymbolConfiguration(
+                NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
+            )
+            let icon = NSMutableAttributedString(attachment: attachment)
+            icon.addAttribute(.foregroundColor, value: NSColor.systemOrange, range: NSRange(location: 0, length: icon.length))
+            result.append(icon)
+            add(" ", .systemOrange)
+        }
+        add(UsageMath.age(of: fetchedAt, now: context.now), stale ? .systemOrange : .tertiaryLabelColor)
+        return result
     }
 
     /// Resume el último fallo sin ocultar las ventanas obtenidas correctamente.
@@ -153,7 +239,9 @@ final class PanelUI: NSObject {
         return "sin conexión"
     }
 
-    private func headline(_ window: QuotaWindow) -> NSView {
+    private func headline(
+        _ window: QuotaWindow, provider: QuotaProvider, snapshot: Snapshot, context: Context
+    ) -> NSView {
         let box = vertical(spacing: 4)
         let line = horizontal()
         let value = label(String(format: "%.0f%%", window.percent), size: 32, weight: .light, mono: true)
@@ -162,20 +250,26 @@ final class PanelUI: NSObject {
         line.addArrangedSubview(expander())
         line.addArrangedSubview(name)
         box.addArrangedSubview(line)
-        box.addArrangedSubview(progress(window))
-        box.addArrangedSubview(resetLabel(window.resetsAt))
+        box.addArrangedSubview(progress(window, kind: .short, context: context))
+        box.addArrangedSubview(
+            footnote(window, kind: .short, provider: provider, snapshot: snapshot, context: context)
+        )
         return box
     }
 
-    private func window(_ name: String, window: QuotaWindow) -> NSView {
+    private func window(
+        _ name: String, window: QuotaWindow, provider: QuotaProvider, snapshot: Snapshot, context: Context
+    ) -> NSView {
         let box = vertical(spacing: 4)
         let line = horizontal()
         line.addArrangedSubview(label(name, size: 12))
         line.addArrangedSubview(expander())
         line.addArrangedSubview(label(String(format: "%.0f%%", window.percent), size: 12, mono: true))
         box.addArrangedSubview(line)
-        box.addArrangedSubview(progress(window))
-        box.addArrangedSubview(resetLabel(window.resetsAt))
+        box.addArrangedSubview(progress(window, kind: .week, context: context))
+        box.addArrangedSubview(
+            footnote(window, kind: .week, provider: provider, snapshot: snapshot, context: context)
+        )
         return box
     }
 
@@ -240,22 +334,50 @@ final class PanelUI: NSObject {
         return indented
     }
 
-    private func progress(_ window: QuotaWindow) -> ProgressView {
+    private func progress(_ window: QuotaWindow, kind: UsageMath.WindowKind, context: Context) -> ProgressView {
         let progress = ProgressView()
         progress.percent = window.percent
         progress.severity = Severity(percent: window.percent)
+        progress.tickFraction = UsageMath.elapsedFraction(resetsAt: window.resetsAt, kind: kind, now: context.now)
         progress.translatesAutoresizingMaskIntoConstraints = false
-        progress.heightAnchor.constraint(equalToConstant: 6).isActive = true
+        progress.heightAnchor.constraint(equalToConstant: 6 + 2 * ProgressView.tickOverhang).isActive = true
         progress.widthAnchor.constraint(equalToConstant: PanelUI.rowWidth).isActive = true
         return progress
     }
 
-    private func resetLabel(_ date: Date?) -> NSTextField {
-        let reset = label(resetText(date), size: 11, color: .tertiaryLabelColor)
-        reset.alignment = .right
-        reset.translatesAutoresizingMaskIntoConstraints = false
-        reset.widthAnchor.constraint(equalToConstant: PanelUI.rowWidth).isActive = true
-        return reset
+    /// Línea bajo la barra: la proyección a la izquierda (si hay algo fiable que decir) y el reset
+    /// a la derecha.
+    private func footnote(
+        _ window: QuotaWindow,
+        kind: UsageMath.WindowKind,
+        provider: QuotaProvider,
+        snapshot: Snapshot,
+        context: Context
+    ) -> NSView {
+        let row = horizontal()
+        let key = provider.id + (kind == .short ? ".short" : ".week")
+        let projection = UsageMath.projection(
+            kind: kind,
+            used: window.percent,
+            resetsAt: window.resetsAt,
+            fetchedAt: snapshot.fetchedAt,
+            rate: kind == .short ? context.shortRates[provider.id] : nil,
+            now: context.now,
+            wasOver: overLatch.contains(key)
+        )
+        if projection?.level == .over { overLatch.insert(key) } else { overLatch.remove(key) }
+        if let projection = projection {
+            let color: NSColor
+            switch projection.level {
+            case .calm: color = .secondaryLabelColor
+            case .warn: color = .systemOrange
+            case .over: color = .systemRed
+            }
+            row.addArrangedSubview(label(UsageMath.text(projection), size: 11, color: color, mono: true))
+        }
+        row.addArrangedSubview(expander())
+        row.addArrangedSubview(label(resetText(window.resetsAt), size: 11, color: .tertiaryLabelColor))
+        return row
     }
 
     private func resetText(_ date: Date?) -> String {
@@ -275,17 +397,10 @@ final class PanelUI: NSObject {
         return "hasta el \(formatter.string(from: date).replacingOccurrences(of: ".", with: ""))"
     }
 
-    private func footer() -> NSView {
+    private func footer(
+        providers: [QuotaProvider], snapshots: [String: Snapshot], context: Context, refreshAncla: Bool
+    ) -> NSView {
         let box = vertical(spacing: 10)
-        let loginRow = horizontal()
-        loginRow.addArrangedSubview(label("Abrir al iniciar sesión", size: 12))
-        loginRow.addArrangedSubview(expander())
-        let toggle = NSSwitch()
-        toggle.target = self
-        toggle.action = #selector(toggleLogin(_:))
-        toggle.state = login.enabled ? .on : .off
-        loginRow.addArrangedSubview(toggle)
-        box.addArrangedSubview(loginRow)
 
         // El interruptor del anclaje está fuera del panel a propósito mientras se evalúa la
         // función. La vía en uso es el LaunchAgent del extra, y tener las dos disponibles
@@ -293,17 +408,33 @@ final class PanelUI: NSObject {
         // única evidencia que sirve para decidir: el log de anclajes. La línea de estado sí
         // se queda, porque responde la pregunta que el panel no podía responder — si el
         // anclaje está activo y por cuál vía. `toggleAncla` sigue disponible para reponerlo.
-        box.addArrangedSubview(anclaEstado())
-        box.setCustomSpacing(4, after: loginRow)
+        box.addArrangedSubview(anclaEstado(refresh: refreshAncla))
 
         let actions = horizontal()
-        let refresh = button("Actualizar", action: #selector(refresh))
-        let quit = button("Salir", action: #selector(quit))
-        actions.addArrangedSubview(refresh)
+        actions.addArrangedSubview(label(footerStatus(providers: providers, snapshots: snapshots, context: context), size: 11, color: .tertiaryLabelColor, mono: true))
         actions.addArrangedSubview(expander())
-        actions.addArrangedSubview(quit)
+        actions.addArrangedSubview(button("Salir", action: #selector(quit)))
         box.addArrangedSubview(actions)
         return box
+    }
+
+    /// Próxima lectura, reintento tras un fallo o el error. Solo cuentan las cuentas listas: una
+    /// cuenta sin credenciales ya lo dice su tarjeta y no es un fallo de lectura.
+    private func footerStatus(
+        providers: [QuotaProvider], snapshots: [String: Snapshot], context: Context
+    ) -> String {
+        let failing = providers.compactMap { provider -> Snapshot? in
+            guard case .ready = provider.availability, let snapshot = snapshots[provider.id],
+                  snapshot.error != nil else { return nil }
+            return snapshot
+        }
+        let retryAt = failing.compactMap(\.retryAt).filter { $0 > context.now }.min()
+        return UsageMath.footerText(
+            now: context.now,
+            nextRead: context.nextRead,
+            retryAt: retryAt,
+            error: failing.first?.error?.message
+        )
     }
 
     /// Línea que dice por cuál de las dos vías está activo el anclaje.
@@ -311,7 +442,7 @@ final class PanelUI: NSObject {
     /// El interruptor de arriba solo refleja la vía nativa; el LaunchAgent del script vive fuera de
     /// `UserDefaults` y no aparece ahí. Sin esta línea, quien tiene el agente cargado ve el
     /// interruptor apagado y concluye que la rejilla no se está sosteniendo.
-    private func anclaEstado() -> NSTextField {
+    private func anclaEstado(refresh: Bool) -> NSTextField {
         let estado = VentanaAncla.estadoConocido
         let field = label(
             estado?.texto ?? "Comprobando por qué vía está el anclaje…",
@@ -324,7 +455,7 @@ final class PanelUI: NSObject {
         field.translatesAutoresizingMaskIntoConstraints = false
         field.widthAnchor.constraint(equalToConstant: PanelUI.rowWidth).isActive = true
         anclaEstadoField = field
-        refrescarAnclaEstado()
+        if refresh { refrescarAnclaEstado() }
         return field
     }
 
@@ -375,18 +506,12 @@ final class PanelUI: NSObject {
     func menu() -> NSMenu {
         let menu = NSMenu()
         menu.addItem(withTitle: "Actualizar", action: #selector(refresh), keyEquivalent: "r").target = self
-        menu.addItem(withTitle: "Abrir al iniciar sesión", action: #selector(toggleLogin(_:)), keyEquivalent: "").target = self
         menu.addItem(NSMenuItem.separator())
         menu.addItem(withTitle: "Salir", action: #selector(quit), keyEquivalent: "q").target = self
         return menu
     }
 
     @objc private func refresh() { onRefresh?() }
-
-    @objc private func toggleLogin(_ sender: NSButton) {
-        login.setEnabled(sender.state == .on)
-        sender.state = login.enabled ? .on : .off
-    }
 
     @objc private func toggleAncla(_ sender: NSButton) {
         VentanaAncla.habilitada = sender.state == .on

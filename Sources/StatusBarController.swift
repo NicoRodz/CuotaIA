@@ -21,6 +21,9 @@ final class StatusBarController: NSObject {
     private let notifier = Notifier.shared
     private let ancla = VentanaAncla()
     private var timer: Timer?
+    /// Redibuja el panel abierto cada 30 s para que "hace N min" y la cuenta atrás no se queden quietos.
+    private var clockTimer: Timer?
+    private let cache = SnapshotCache.standard
 
     /// Configura los proveedores y agenda actualizaciones incluso con el panel abierto.
     init(providers: [QuotaProvider]) {
@@ -35,6 +38,13 @@ final class StatusBarController: NSObject {
             self?.requestRefresh(force: true, onlyIfStale: false)
         }
 
+        // Primero lo último que se supo, desde disco: el panel y la barra nunca arrancan en "--%".
+        for provider in providers {
+            if case .notInstalled = provider.availability { continue }
+            if let cached = cache.load(id: provider.id) { snapshots[provider.id] = cached }
+        }
+        if !snapshots.isEmpty { update() }
+
         scheduledRefresh()
         let timer = Timer(
             timeInterval: baseInterval,
@@ -45,6 +55,13 @@ final class StatusBarController: NSObject {
         )
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+
+        let clock = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
+            guard let self = self, self.panel.isOpen else { return }
+            self.panel.tick()
+        }
+        RunLoop.main.add(clock, forMode: .common)
+        clockTimer = clock
     }
 
     /// Corta el heartbeat de anclaje antes de que la app se cierre y lo deje huérfano.
@@ -88,9 +105,17 @@ final class StatusBarController: NSObject {
             fresh.retryAt = nil
             snapshots[provider.id] = fresh
             refreshStates[provider.id] = RefreshState()
+            let cache = self.cache
+            let id = provider.id
+            DispatchQueue.global(qos: .utility).async { cache.save(fresh, id: id) }
             if let short = snapshot.short, let week = snapshot.week {
                 let history = history(for: provider)
-                history.append(short: short.percent, week: week.percent)
+                history.append(
+                    short: short.percent,
+                    week: week.percent,
+                    shortReset: short.resetsAt,
+                    weekReset: week.resetsAt
+                )
                 notifier.check(provider: provider, snapshot: snapshot, anomaly: history.result())
             }
             // El anclaje se alimenta de este snapshot: no dispara ninguna consulta extra al
@@ -136,7 +161,19 @@ final class StatusBarController: NSObject {
     /// Actualiza la barra y el contenido visible del panel.
     private func update() {
         item.button?.attributedTitle = statusText()
-        panel.update(providers: providers, snapshots: snapshots)
+        panel.update(providers: providers, snapshots: snapshots, context: panelContext())
+    }
+
+    /// Reloj, próxima lectura y ritmo reciente de cada cuenta para las líneas de proyección.
+    private func panelContext() -> PanelUI.Context {
+        let now = Date()
+        var rates: [String: Double] = [:]
+        for provider in providers {
+            if let rate = UsageMath.recentRate(samples: history(for: provider).samples, now: now) {
+                rates[provider.id] = rate
+            }
+        }
+        return PanelUI.Context(now: now, nextRead: timer?.fireDate, shortRates: rates, cycle: baseInterval)
     }
 
     /// Construye la representación compacta de los porcentajes en la barra.

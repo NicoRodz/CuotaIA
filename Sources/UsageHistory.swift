@@ -19,6 +19,11 @@ struct UsageSample: Codable {
     let t: Double
     let s: Double
     let w: Double
+    /// Epoch del reset de la ventana de 5 h al momento de la muestra. Opcional: las líneas
+    /// anteriores no lo traen y el detector no lo lee.
+    var r: Double?
+    /// Epoch del reset de la ventana semanal, con la misma salvedad.
+    var wr: Double?
 }
 
 /// Resultado del detector de consumo anómalo de un proveedor.
@@ -68,8 +73,20 @@ final class UsageHistory {
     }
 
     /// Agrega una muestra y solo reescribe el historial si la poda cambió datos.
-    func append(short: Double, week: Double, at date: Date = Date()) {
-        let sample = UsageSample(t: date.timeIntervalSince1970, s: short, w: week)
+    func append(
+        short: Double,
+        week: Double,
+        shortReset: Date? = nil,
+        weekReset: Date? = nil,
+        at date: Date = Date()
+    ) {
+        let sample = UsageSample(
+            t: date.timeIntervalSince1970,
+            s: short,
+            w: week,
+            r: shortReset?.timeIntervalSince1970,
+            wr: weekReset?.timeIntervalSince1970
+        )
         samples.append(sample)
 
         if prune() {
