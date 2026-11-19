@@ -209,16 +209,38 @@ func render(_ path: String) -> Int {
     context.pulseSeries["claude"] = UsageMath.pulseSeries(samples: history, now: now)
     context.pulses["codex"] = UsageMath.pulse(samples: [], now: now, fetchedAt: snapshots["codex"]?.fetchedAt)
     do {
-        let outputs = try PanelUI.render(
-            providers: [claude, kavero, codex],
-            snapshots: snapshots,
-            context: context,
-            history: history,
-            historyRange: .week,
-            to: URL(fileURLWithPath: path)
-        )
-        for output in outputs {
-            print("\(output.url.path) \(Int(output.size.width))x\(Int(output.size.height)) pt")
+        // Variantes: bloque Detalle de uso colapsado (por defecto), abierto, abierto en 30 d con
+        // cifras al tope y en "Hoy", y el caso "indexando". Todas con el "hoy" fijo del fixture.
+        let base = URL(fileURLWithPath: path)
+        let variants: [(String?, DetailSnapshot, Bool, DetailRange)] = [
+            (nil, UsageFixtures.detailSnapshot(), false, .week),
+            ("detalle-abierto", UsageFixtures.detailSnapshot(), true, .week),
+            ("detalle-ancho", UsageFixtures.detailSnapshot(wide: true), true, .month),
+            ("detalle-hoy-vacio", DetailSnapshot(tz: UsageFixtures.detailTZ), true, .today),
+            ("detalle-indexando", DetailSnapshot(scanning: true, progress: 0.41, initialScan: true, tz: UsageFixtures.detailTZ), false, .week)
+        ]
+        for (name, detail, open, range) in variants {
+            var url = base
+            if let name = name {
+                url = base.deletingLastPathComponent()
+                    .appendingPathComponent(base.deletingPathExtension().lastPathComponent + "-" + name)
+                    .appendingPathExtension(base.pathExtension.isEmpty ? "png" : base.pathExtension)
+            }
+            let outputs = try PanelUI.render(
+                providers: [claude, kavero, codex],
+                snapshots: snapshots,
+                context: context,
+                history: history,
+                historyRange: .week,
+                detail: detail,
+                detailOpen: open,
+                detailRange: range,
+                detailNow: UsageFixtures.detailNow,
+                to: url
+            )
+            for output in outputs {
+                print("\(output.url.path) \(Int(output.size.width))x\(Int(output.size.height)) pt")
+            }
         }
         return 0
     } catch {

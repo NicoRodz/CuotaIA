@@ -47,6 +47,22 @@ final class ProgressView: NSView {
     }
 }
 
+/// Barra horizontal de proporción (0...1) del bloque Detalle de uso.
+final class DetailBar: NSView {
+    var fraction: Double = 0 {
+        didSet { needsDisplay = true }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.quaternaryLabelColor.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 3, yRadius: 3).fill()
+        let width = bounds.width * CGFloat(min(1, max(0, fraction)))
+        guard width > 0 else { return }
+        NSColor.controlAccentColor.setFill()
+        NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: max(width, 3), height: bounds.height), xRadius: 3, yRadius: 3).fill()
+    }
+}
+
 /// Construye y presenta el panel emergente de estado y acciones.
 final class PanelUI: NSObject {
     private static let rowWidth = PanelChrome.rowWidth
@@ -79,6 +95,20 @@ final class PanelUI: NSObject {
         set { UserDefaults.standard.set(newValue.rawValue, forKey: historyRangeKey) }
     }
 
+    /// Estado del bloque Detalle de uso: colapsado por defecto, 7 d por defecto.
+    static let detailOpenKey = "detalleUsoAbierto"
+    static let detailRangeKey = "detalleUsoRango"
+
+    static var detailOpen: Bool {
+        get { UserDefaults.standard.object(forKey: detailOpenKey) as? Bool ?? false }
+        set { UserDefaults.standard.set(newValue, forKey: detailOpenKey) }
+    }
+
+    static var detailRange: DetailRange {
+        get { DetailRange(rawValue: UserDefaults.standard.integer(forKey: detailRangeKey)) ?? .week }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: detailRangeKey) }
+    }
+
     var onRefresh: (() -> Void)?
     private var lastProviders: [QuotaProvider] = []
     private var lastSnapshots: [String: Snapshot] = [:]
@@ -91,19 +121,34 @@ final class PanelUI: NSObject {
     private var historyGeneration = 0
     /// Rango elegido en la selección actual (en memoria; se persiste al cambiarlo).
     private var historyRange = PanelUI.historyRange
+    private var detailRange = PanelUI.detailRange
     /// Solo el renderizador lo fija, para no depender de las preferencias del usuario.
     private var historyOpenOverride: Bool?
     private let glass: NSView
     private let content = NSStackView()
     private var presenter: PanelPresenter?
-    /// La línea de estado del anclaje, para poder reescribirla sin rearmar el pie del panel.
-    private weak var anclaEstadoField: NSTextField?
+    /// Lo escaneado de `~/.claude/projects` (nunca se lee disco desde aquí) y los overrides que
+    /// solo fija el renderizador para que la captura sea determinista.
+    private var detailSnapshotOverride: DetailSnapshot?
+    private var detailOpenOverride: Bool?
+    private var detailRangeOverride: DetailRange?
+    private var detailNowOverride: Date?
+    private var detailStarted = false
 
     override init() {
         glass = PanelChrome.makeRoot(glass: true, appearance: nil)
         super.init()
         PanelChrome.installContent(content, in: glass)
         presenter = PanelPresenter(glass: glass)
+        // El escáner trabaja en su cola; aquí solo se repinta cuando llega un snapshot nuevo.
+        DetailScanner.shared.onChange = { [weak self] in
+            guard let self = self, self.isOpen else { return }
+            self.tick()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            self?.detailStarted = true
+            DetailScanner.shared.requestScan()
+        }
     }
 
     private init(glass: NSView) {
@@ -127,6 +172,8 @@ final class PanelUI: NSObject {
         populate(providers: providers, snapshots: snapshots, context: context)
         layoutPanel()
         if isOpen { reloadHistory() }
+        // En cada ciclo de lectura, si no hay un escaneo en curso.
+        if detailStarted { DetailScanner.shared.requestScan(minAge: 240) }
     }
 
     /// Cuenta cuyo historial muestra el bloque: la primera tarjeta visible.
@@ -166,15 +213,14 @@ final class PanelUI: NSObject {
     func tick(context: Context? = nil) {
         if let context = context { lastContext = context }
         lastContext.now = Date()
-        populate(providers: lastProviders, snapshots: lastSnapshots, context: lastContext, refreshAncla: false)
+        populate(providers: lastProviders, snapshots: lastSnapshots, context: lastContext)
         layoutPanel()
     }
 
     private func populate(
         providers: [QuotaProvider],
         snapshots: [String: Snapshot],
-        context: Context,
-        refreshAncla: Bool = true
+        context: Context
     ) {
         content.arrangedSubviews.forEach {
             content.removeArrangedSubview($0)
@@ -194,8 +240,10 @@ final class PanelUI: NSObject {
             content.addArrangedSubview(separator())
             content.addArrangedSubview(historyBlock(context: context))
             content.addArrangedSubview(separator())
+            content.addArrangedSubview(detailBlock(context: context))
+            content.addArrangedSubview(separator())
         }
-        content.addArrangedSubview(footer(providers: shown, snapshots: snapshots, context: context, refreshAncla: refreshAncla))
+        content.addArrangedSubview(footer(providers: shown, snapshots: snapshots, context: context))
     }
 
     /// Captura la jerarquía de vistas del panel sin mostrar ninguna ventana.
@@ -206,12 +254,13 @@ final class PanelUI: NSObject {
         history: [UsageSample] = [],
         historyRange: UsageMath.ChartRange = .day,
         historyOpen: Bool = true,
+        detail: DetailSnapshot = .empty,
+        detailOpen: Bool = false,
+        detailRange: DetailRange = .week,
+        detailNow: Date? = nil,
         to url: URL
     ) throws
         -> [(url: URL, size: NSSize)] {
-        // El panel dibuja el estado del anclaje desde la caché y la rellena de forma asíncrona. Acá
-        // no hay run loop que reciba esa respuesta, así que se sondea en línea antes de capturar.
-        VentanaAncla.prepararEstado()
         let appearances: [(String, NSAppearance.Name)] = [("light", .aqua), ("dark", .darkAqua)]
         return try appearances.map { suffix, name in
             let appearance = NSAppearance(named: name)!
@@ -221,6 +270,10 @@ final class PanelUI: NSObject {
             // Ni el rango ni el plegado se leen de las preferencias reales: la captura es determinista.
             ui.historyRange = historyRange
             ui.historyOpenOverride = historyOpen
+            ui.detailSnapshotOverride = detail
+            ui.detailOpenOverride = detailOpen
+            ui.detailRangeOverride = detailRange
+            ui.detailNowOverride = detailNow
             var series: [UsageMath.ChartRange: UsageMath.ChartSeries] = [:]
             for range in UsageMath.ChartRange.allCases {
                 series[range] = UsageMath.reduce(samples: history, end: context.now, range: range)
@@ -363,6 +416,123 @@ final class PanelUI: NSObject {
         guard let range = UsageMath.ChartRange(rawValue: sender.tag) else { return }
         historyRange = range
         PanelUI.historyRange = range
+        tick()
+    }
+
+    // MARK: Detalle de uso
+
+    private var detailSnapshot: DetailSnapshot { detailSnapshotOverride ?? DetailScanner.shared.snapshot }
+
+    /// Bloque plegable (colapsado por defecto): tokens por grupo de proyecto y reparto por modelo.
+    /// Lee solo el snapshot en memoria; el porcentaje es sobre un ponderado estimado.
+    private func detailBlock(context: Context) -> NSView {
+        let open = detailOpenOverride ?? PanelUI.detailOpen
+        let range = detailRangeOverride ?? detailRange
+        let snapshot = detailSnapshot
+        let box = vertical(spacing: 6)
+        let header = horizontal()
+        header.translatesAutoresizingMaskIntoConstraints = false
+        header.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        let toggle = NSButton(title: "", target: self, action: #selector(toggleDetail))
+        toggle.isBordered = false
+        toggle.attributedTitle = NSAttributedString(
+            string: (open ? "▾ " : "▸ ") + "Detalle de uso",
+            attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.labelColor]
+        )
+        header.addArrangedSubview(toggle)
+        header.addArrangedSubview(expander())
+        if snapshot.scanning, snapshot.initialScan {
+            let percent = Int(((snapshot.progress ?? 0) * 100).rounded())
+            header.addArrangedSubview(label("indexando \(percent) %", size: 11, color: .tertiaryLabelColor, mono: true))
+        }
+        box.addArrangedSubview(header)
+        guard open else { return box }
+
+        let ranges = horizontal()
+        for option in DetailRange.allCases {
+            let selected = option == range
+            let button = NSButton(title: "", target: self, action: #selector(selectDetailRange(_:)))
+            button.isBordered = false
+            button.tag = option.rawValue
+            button.attributedTitle = NSAttributedString(
+                string: option.title,
+                attributes: [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: selected ? .semibold : .regular),
+                    .foregroundColor: selected ? NSColor.labelColor : NSColor.tertiaryLabelColor
+                ]
+            )
+            ranges.addArrangedSubview(button)
+        }
+        ranges.addArrangedSubview(expander())
+        box.addArrangedSubview(ranges)
+
+        let now = detailNowOverride ?? context.now
+        let days = UsageDetail.rangeDays(today: now, range: range, tz: snapshot.tz)
+        let summary = UsageDetail.summarize(daily: snapshot.daily, days: days)
+        guard summary.total > 0 else {
+            box.addArrangedSubview(label("Sin datos en este rango.", size: 11, color: .tertiaryLabelColor))
+            return box
+        }
+        for row in summary.rows {
+            let line = horizontal()
+            line.spacing = 6
+            let name = label(row.group.title, size: 12)
+            name.lineBreakMode = .byTruncatingTail
+            name.translatesAutoresizingMaskIntoConstraints = false
+            name.widthAnchor.constraint(equalToConstant: 72).isActive = true
+            let bar = DetailBar()
+            bar.fraction = Double(row.percent) / 100
+            bar.translatesAutoresizingMaskIntoConstraints = false
+            bar.widthAnchor.constraint(equalToConstant: 130).isActive = true
+            bar.heightAnchor.constraint(equalToConstant: 8).isActive = true
+            let percent = label("\(row.percent) %", size: 11, mono: true)
+            percent.alignment = .right
+            percent.translatesAutoresizingMaskIntoConstraints = false
+            percent.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            line.addArrangedSubview(name)
+            line.addArrangedSubview(bar)
+            line.addArrangedSubview(percent)
+            line.addArrangedSubview(expander())
+            if row.group.showsTokens {
+                let item = vertical(spacing: 1)
+                item.addArrangedSubview(line)
+                let tokens = "in \(UsageDetail.formatTokens(row.tokens[0])) · out \(UsageDetail.formatTokens(row.tokens[1]))"
+                    + " · cw \(UsageDetail.formatTokens(row.tokens[2])) · cr \(UsageDetail.formatTokens(row.tokens[3]))"
+                let detail = label(tokens, size: 10, color: .secondaryLabelColor, mono: true)
+                detail.lineBreakMode = .byTruncatingTail
+                let indented = horizontal()
+                indented.addArrangedSubview(detail)
+                indented.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 0)
+                item.addArrangedSubview(indented)
+                box.addArrangedSubview(item)
+            } else {
+                box.addArrangedSubview(line)
+            }
+        }
+        if !summary.models.isEmpty {
+            let models = summary.models.map { "\($0.family.rawValue) \($0.percent) %" }.joined(separator: " · ")
+            box.addArrangedSubview(label(models, size: 11, color: .secondaryLabelColor, mono: true))
+        }
+        box.addArrangedSubview(label("% sobre ponderado estimado, no cuota oficial", size: 10, color: .tertiaryLabelColor))
+        var footnote = ""
+        if let first = snapshot.firstDay { footnote = "Datos desde \(UsageDetail.shortDay(first))" }
+        if let last = snapshot.lastScan {
+            footnote += (footnote.isEmpty ? "" : " · ") + "act. \(UsageDetail.clockText(last, tz: snapshot.tz))"
+        }
+        if !footnote.isEmpty { box.addArrangedSubview(label(footnote, size: 10, color: .tertiaryLabelColor, mono: true)) }
+        return box
+    }
+
+    @objc private func toggleDetail() {
+        PanelUI.detailOpen.toggle()
+        if PanelUI.detailOpen { DetailScanner.shared.requestScan(minAge: 60) }
+        tick()
+    }
+
+    @objc private func selectDetailRange(_ sender: NSButton) {
+        guard let range = DetailRange(rawValue: sender.tag) else { return }
+        detailRange = range
+        PanelUI.detailRange = range
         tick()
     }
 
@@ -574,17 +744,9 @@ final class PanelUI: NSObject {
     }
 
     private func footer(
-        providers: [QuotaProvider], snapshots: [String: Snapshot], context: Context, refreshAncla: Bool
+        providers: [QuotaProvider], snapshots: [String: Snapshot], context: Context
     ) -> NSView {
         let box = vertical(spacing: 10)
-
-        // El panel no tiene interruptor del anclaje a propósito mientras se evalúa la función. La
-        // vía en uso es el LaunchAgent del extra, y tener las dos disponibles invita a dejar dos
-        // escritores sobre el mismo estado en disco, lo que ensucia la única evidencia que sirve
-        // para decidir: el log de anclajes. La línea de estado sí se queda, porque responde la
-        // pregunta que el panel no podía responder: cuándo fue el último anclaje.
-        // `toggleAncla` sigue disponible para reponerlo.
-        box.addArrangedSubview(anclaEstado(refresh: refreshAncla))
 
         let actions = horizontal()
         actions.addArrangedSubview(label(footerStatus(providers: providers, snapshots: snapshots, context: context), size: 11, color: .tertiaryLabelColor, mono: true))
@@ -611,32 +773,6 @@ final class PanelUI: NSObject {
             retryAt: retryAt,
             error: failing.first?.error?.message
         )
-    }
-
-    /// Último anclaje registrado en el log. Sin texto que mostrar, el campo se oculta y el stack
-    /// lo saca del layout: no deja hueco.
-    private func anclaEstado(refresh: Bool) -> NSTextField {
-        let texto = VentanaAncla.estadoConocido?.texto ?? ""
-        let field = label(texto, size: 11, color: .tertiaryLabelColor)
-        field.maximumNumberOfLines = 0
-        field.lineBreakMode = .byWordWrapping
-        field.preferredMaxLayoutWidth = PanelUI.rowWidth
-        field.translatesAutoresizingMaskIntoConstraints = false
-        field.widthAnchor.constraint(equalToConstant: PanelUI.rowWidth).isActive = true
-        field.isHidden = texto.isEmpty
-        anclaEstadoField = field
-        if refresh { refrescarAnclaEstado() }
-        return field
-    }
-
-    /// Leer el log se hace en una cola de fondo y el panel se reajusta cuando llega la respuesta.
-    private func refrescarAnclaEstado() {
-        VentanaAncla.refrescarEstado { [weak self] estado in
-            guard let self = self, let field = self.anclaEstadoField else { return }
-            field.stringValue = estado.texto
-            field.isHidden = estado.texto.isEmpty
-            self.layoutPanel()
-        }
     }
 
     private func separator() -> NSView { PanelChrome.separator() }
@@ -682,11 +818,6 @@ final class PanelUI: NSObject {
     }
 
     @objc private func refresh() { onRefresh?() }
-
-    @objc private func toggleAncla(_ sender: NSButton) {
-        VentanaAncla.habilitada = sender.state == .on
-        refrescarAnclaEstado()
-    }
 
     @objc private func quit() { NSApp.terminate(nil) }
 }

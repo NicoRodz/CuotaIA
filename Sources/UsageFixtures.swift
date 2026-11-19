@@ -170,3 +170,35 @@ enum UsageFixtures {
         ]
     }
 }
+
+/// Datos fijos de "Detalle de uso" para el renderizador: mismo reloj y mismo resultado siempre.
+extension UsageFixtures {
+    /// 2026-11-19 12:00 en Chile (15:00 UTC): el "hoy" de las capturas del bloque.
+    static let detailNow = Date(timeIntervalSince1970: 1_795_100_400)
+    static let detailTZ = TimeZone(identifier: "America/Santiago")!
+
+    /// 30 días de agregados. `wide` infla las cifras para revisar que 284 pt alcanza con `999,9M`.
+    static func detailSnapshot(wide: Bool = false) -> DetailSnapshot {
+        var daily: DetailState.Daily = [:]
+        let days = UsageDetail.daysBack(today: detailNow, count: 30, tz: detailTZ)
+        let factor = wide ? 40 : 1
+        for (index, day) in days.reversed().enumerated() {
+            let k = (index % 5) + 1
+            daily[day] = [
+                "kavero": ["opus": [1_200 * k * factor, 11_000 * k * factor, 130_000 * k * factor, 7_000_000 * k * factor],
+                           "sonnet": [900 * k * factor, 6_000 * k * factor, 90_000 * k * factor, 4_000_000 * k * factor]],
+                "zebrands": ["sonnet": [300 * k * factor, 3_000 * k * factor, 30_000 * k * factor, 1_600_000 * k * factor]],
+                "home": ["haiku": [150 * k * factor, 1_400 * k * factor, 20_000 * k * factor, 1_000_000 * k * factor]],
+                "otros": ["opus": [10 * k, 100 * k, 500 * k, 20_000 * k]],
+                "tmp": ["sonnet": [10 * k, 100 * k, 500 * k, 20_000 * k]]
+            ]
+        }
+        if wide {
+            // Una fila al tope del formato: `999,9M` en los cuatro tipos.
+            daily[days[days.count - 1]]?["zebrands"] = ["sonnet": [999_900_000, 999_900_000, 999_900_000, 999_900_000]]
+        }
+        return DetailSnapshot(
+            daily: daily, firstDay: days.first, lastScan: detailNow.addingTimeInterval(-3 * 60 + 5 * 60),
+            scanning: false, progress: nil, initialScan: false, tz: detailTZ)
+    }
+}
