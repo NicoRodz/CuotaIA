@@ -290,6 +290,8 @@ if args.count > 1 && args[1] == "--demo" {
     exit(Int32(renderMatrix(args[2])))
 } else if args.count > 1 && args[1] == "--usage-selftest" {
     exit(UsageSelfTest.run())
+} else if args.count > 1 && args[1] == "--detail-scan-dump" {
+    exit(DetailScanCLI.run(Array(args.dropFirst(2))))
 } else if args.count > 1 && args[1].hasPrefix("--stats-") {
     exit(SystemStatsCLI.run(Array(args.dropFirst())))
 } else if args.count > 1 && args[1].hasPrefix("--ports-") {

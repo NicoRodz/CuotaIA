@@ -6,7 +6,7 @@ enum UsageSelfTest {
     private static var passed = 0
     private static var failed = 0
 
-    private static func check(_ name: String, _ ok: Bool, _ detail: @autoclosure () -> String = "") {
+    static func check(_ name: String, _ ok: Bool, _ detail: @autoclosure () -> String = "") {
         if ok {
             passed += 1
             print("ok    \(name)")
@@ -42,6 +42,7 @@ enum UsageSelfTest {
         samples()
         cache()
         login()
+        detail()
         print("usage-selftest: \(passed) ok, \(failed) fallas")
         return failed == 0 ? 0 : 1
     }
