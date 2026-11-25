@@ -1,6 +1,0 @@
-HTTP/1.1 200 OK
-Server: WSGIServer/0.2 CPython/3.12.1
-Set-Cookie: csrftoken=abc123; expires=Mon, 19 Oct 2027 10:00:00 GMT; Path=/; SameSite=Lax
-Content-Type: text/html
-
-<html><head><title>Django: the Web framework for perfectionists</title></head></html>

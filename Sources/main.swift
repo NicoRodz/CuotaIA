@@ -3,8 +3,6 @@ import AppKit
 /// Punto de entrada de la aplicación de barra de estado.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var status: StatusBarController?
-    var ports: PortsMenuController?
-    var system: SystemStatsController?
     /// La app siempre se registra para abrir al iniciar sesión; `--demo` no debe tocar eso.
     var registersLogin = true
 
@@ -12,8 +10,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         if registersLogin { LoginItem().ensureRegistered() }
         status = StatusBarController(providers: Accounts.providers())
-        ports = PortsMenuController()
-        system = SystemStatsController()
     }
 
     /// Cierra el heartbeat de anclaje: su techo de 90 s vive en el main queue y muere con la app.
@@ -314,10 +310,6 @@ if args.count > 1 && args[1] == "--demo" {
     exit(UsageSelfTest.run())
 } else if args.count > 1 && args[1] == "--detail-scan-dump" {
     exit(DetailScanCLI.run(Array(args.dropFirst(2))))
-} else if args.count > 1 && args[1].hasPrefix("--stats-") {
-    exit(SystemStatsCLI.run(Array(args.dropFirst())))
-} else if args.count > 1 && args[1].hasPrefix("--ports-") {
-    exit(PortsCLI.run(Array(args.dropFirst())))
 } else {
     let bundleIdentifier = Bundle.main.bundleIdentifier ?? "com.nicorodz.cuotaia"
     let otherInstances = NSRunningApplication.runningApplications(

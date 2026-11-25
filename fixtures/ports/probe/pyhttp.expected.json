@@ -1,8 +1,0 @@
-{
-  "framework": "Python http.server",
-  "kind": "http",
-  "server": "SimpleHTTP/0.6 Python/3.14.7",
-  "status": 200,
-  "statusText": "OK",
-  "title": "Directory listing for /"
-}

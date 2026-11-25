@@ -1,5 +1,0 @@
-HTTP/1.1 200 OK
-Content-Type: text/html
-Cache-Control: no-cache
-
-<!doctype html><html><head><script type="module" src="/@vite/client"></script><title>CuotaIA web</title></head><body><div id="root"></div></body></html>
