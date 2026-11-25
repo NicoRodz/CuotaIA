@@ -1,8 +1,0 @@
-{
-  "framework": "Jupyter",
-  "kind": "http",
-  "server": "TornadoServer/6.4",
-  "status": 200,
-  "statusText": "OK",
-  "title": "Home Page - Select or create a notebook"
-}

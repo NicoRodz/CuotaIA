@@ -1,8 +1,0 @@
-{
-  "framework": "Frappe",
-  "kind": "http",
-  "server": "gunicorn",
-  "status": 200,
-  "statusText": "OK",
-  "title": "Login"
-}

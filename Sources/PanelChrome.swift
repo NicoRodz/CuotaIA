@@ -7,7 +7,7 @@ final class QuotaPanel: NSPanel {
     }
 }
 
-/// Piezas visuales compartidas por el panel de cuota y el de sistema: medidas, vidrio y fábrica de vistas.
+/// Piezas visuales del panel de cuota: medidas, vidrio y fábrica de vistas.
 enum PanelChrome {
     /// Radio de las esquinas del vidrio, alineado con los popovers del sistema.
     static let cornerRadius: CGFloat = 18
@@ -171,8 +171,6 @@ enum PanelChrome {
 }
 
 /// Ventana flotante anclada bajo un ítem de la barra: posición, cierre por clic fuera y alternancia.
-///
-/// Es el mecanismo que antes vivía dentro de `PanelUI`; el panel de sistema lo reutiliza tal cual.
 final class PanelPresenter {
     let glass: NSView
     private let panel = QuotaPanel(
@@ -185,8 +183,6 @@ final class PanelPresenter {
     private var localMonitor: Any?
     private var resignObserver: NSObjectProtocol?
     private weak var highlightedItem: NSStatusItem?
-    /// Se avisa después de cerrar, para que el dueño baje su ritmo de refresco.
-    var onClose: (() -> Void)?
 
     init(glass: NSView) {
         self.glass = glass
@@ -284,8 +280,7 @@ final class PanelPresenter {
     func dismiss() { close() }
 
     private func close() {
-        let wasOpen = panel.isVisible
-        if wasOpen { lastClosedAt = Date() }
+        if panel.isVisible { lastClosedAt = Date() }
         panel.orderOut(nil)
         highlightedItem?.button?.highlight(false)
         highlightedItem = nil
@@ -297,7 +292,6 @@ final class PanelPresenter {
         globalMonitor = nil
         localMonitor = nil
         resignObserver = nil
-        if wasOpen { onClose?() }
     }
 
     /// Para el modo demo: ventana del panel.
