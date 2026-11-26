@@ -317,6 +317,9 @@ final class PanelUI: NSObject {
                 window("Semana", window: week, provider: provider, snapshot: snapshot, context: context)
             )
         }
+        if let credits = snapshot.credits {
+            box.addArrangedSubview(creditsBlock(credits, provider: provider, snapshot: snapshot, context: context))
+        }
         for detail in snapshot.details { box.addArrangedSubview(detailRow(detail)) }
         if snapshot.short != nil, let pulse = context.pulses[provider.id] {
             box.addArrangedSubview(pulseRow(pulse, series: context.pulseSeries[provider.id] ?? [], context: context))
@@ -616,6 +619,55 @@ final class PanelUI: NSObject {
         box.addArrangedSubview(
             footnote(window, kind: .week, provider: provider, snapshot: snapshot, context: context)
         )
+        return box
+    }
+
+    /// Bloque mensual de créditos (Kiro): % del tope, barra con la marca del ciclo, créditos
+    /// usados, proyección al cierre y estado del excedente.
+    private func creditsBlock(
+        _ credits: CreditUsage, provider: QuotaProvider, snapshot: Snapshot, context: Context
+    ) -> NSView {
+        let box = vertical(spacing: 4)
+        let line = horizontal()
+        line.addArrangedSubview(
+            label(CreditMath.percentText(credits.percent), size: 32, weight: .light, mono: true)
+        )
+        line.addArrangedSubview(expander())
+        line.addArrangedSubview(label("Mes", size: 11, color: .secondaryLabelColor))
+        box.addArrangedSubview(line)
+
+        let bar = ProgressView()
+        bar.percent = credits.percent
+        bar.severity = Severity(percent: credits.percent)
+        bar.tickFraction = CreditMath.cycleFraction(resetsAt: credits.resetsAt, now: context.now)
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        bar.heightAnchor.constraint(equalToConstant: 6 + 2 * ProgressView.tickOverhang).isActive = true
+        bar.widthAnchor.constraint(equalToConstant: PanelUI.rowWidth).isActive = true
+        box.addArrangedSubview(bar)
+
+        let used = horizontal()
+        let usedText = "\(CreditMath.number(credits.used, decimals: 1)) de "
+            + "\(CreditMath.number(credits.limit, decimals: 0)) créditos"
+        used.addArrangedSubview(label(usedText, size: 11, color: .secondaryLabelColor, mono: true))
+        used.addArrangedSubview(expander())
+        used.addArrangedSubview(label(resetText(credits.resetsAt), size: 11, color: .tertiaryLabelColor))
+        box.addArrangedSubview(used)
+
+        let outlook = horizontal()
+        if let projected = CreditMath.projectedCredits(credits, fetchedAt: snapshot.fetchedAt, now: context.now) {
+            let percent = projected / credits.limit * 100
+            let text = "A este ritmo cierras en \(CreditMath.number(projected, decimals: 0)) "
+                + "(\(CreditMath.percentText(percent)))"
+            let color: NSColor = percent >= UsageMath.overAt ? .systemRed
+                : (percent >= UsageMath.warnAt ? .systemOrange : .secondaryLabelColor)
+            outlook.addArrangedSubview(label(text, size: 11, color: color, mono: true))
+        }
+        // Con el excedente apagado no hay nada que avisar; solo importa saber cuándo cobra.
+        if credits.overageEnabled {
+            outlook.addArrangedSubview(expander())
+            outlook.addArrangedSubview(label("excedente activo", size: 11, color: .systemOrange))
+        }
+        if outlook.arrangedSubviews.count > 0 { box.addArrangedSubview(outlook) }
         return box
     }
 

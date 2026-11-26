@@ -165,6 +165,7 @@ func render(_ path: String) -> Int {
         availability: .noAccount("sin cuenta")
     )
     let codex = RenderProvider(id: "codex", displayName: "Codex", badge: "X")
+    let kiro = RenderProvider(id: "kiro", displayName: "Kiro", badge: "K")
     // Reloj fijo y ritmos fijados: la marca de ritmo y las líneas de proyección dependen de `now`.
     let hour: TimeInterval = 3_600
     let snapshots: [String: Snapshot] = [
@@ -178,6 +179,21 @@ func render(_ path: String) -> Int {
             fetchedAt: now.addingTimeInterval(-120)
         ),
         "claude-kavero": Snapshot(error: QuotaError("sin cuenta")),
+        // Cifras reales de GetUsageLimits (26-nov): 6,11 de 10.000 créditos, ciclo que cierra el
+        // 1-dic 00:00 UTC. El reparto por origen es ilustrativo hasta que exista el escáner local.
+        "kiro": Snapshot(
+            plan: "power",
+            details: [
+                QuotaDetail(label: "Zeb", percent: 58),
+                QuotaDetail(label: "Kavero", percent: 27),
+                QuotaDetail(label: "Personal", percent: 15)
+            ],
+            fetchedAt: now.addingTimeInterval(-120),
+            credits: CreditUsage(
+                used: 6.11, limit: 10_000,
+                resetsAt: Date(timeIntervalSince1970: 1_796_083_200), overageEnabled: false
+            )
+        ),
         // Dato de hace 14 min (más de dos ciclos): reloj marcado. Semana a 9 h del reset con 30 %
         // usado: "úsalo o piérdelo". 5 h a 4 %: bajo el mínimo, sin proyección.
         "codex": Snapshot(
@@ -223,7 +239,7 @@ func render(_ path: String) -> Int {
                     .appendingPathExtension(base.pathExtension.isEmpty ? "png" : base.pathExtension)
             }
             let outputs = try PanelUI.render(
-                providers: [claude, kavero, codex],
+                providers: [claude, kavero, kiro, codex],
                 snapshots: snapshots,
                 context: context,
                 history: history,
