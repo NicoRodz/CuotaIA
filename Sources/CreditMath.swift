@@ -50,4 +50,14 @@ enum CreditMath {
         let decimals = percent < 1 ? 2 : (percent < 10 ? 1 : 0)
         return number(percent, decimals: decimals) + "%"
     }
+
+    /// Créditos con una cifra decimal bajo 10 y enteros desde ahí (`0,5`, `6,1`, `42`).
+    static func credits(_ value: Double) -> String {
+        value == 0 ? "0" : number(value, decimals: value >= 10 ? 0 : 1)
+    }
+
+    /// "2,4 cr/h": ritmo de consumo en créditos por hora.
+    static func rateText(_ rate: Double) -> String {
+        credits(rate) + " cr/h"
+    }
 }

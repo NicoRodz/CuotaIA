@@ -3,13 +3,15 @@ import AppKit
 /// Punto de entrada de la aplicación de barra de estado.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var status: StatusBarController?
+    var kiro: KiroStatusController?
     /// La app siempre se registra para abrir al iniciar sesión; `--demo` no debe tocar eso.
     var registersLogin = true
 
     /// Crea el controlador al terminar de iniciar la aplicación.
     func applicationDidFinishLaunching(_ notification: Notification) {
         if registersLogin { LoginItem().ensureRegistered() }
-        status = StatusBarController(providers: Accounts.providers())
+        status = StatusBarController(providers: Accounts.mainProviders())
+        if let provider = Accounts.kiroProvider() { kiro = KiroStatusController(provider: provider) }
     }
 
     /// Cierra el heartbeat de anclaje: su techo de 90 s vive en el main queue y muere con la app.
@@ -46,6 +48,14 @@ func cliOnce() {
                 let week = snapshot.week.map {
                     String(format: "%.0f%% %@", $0.percent, format($0.resetsAt))
                 } ?? "-"
+                if let credits = snapshot.credits {
+                    print(
+                        "\(provider.displayName): disponibilidad=ready plan=\(snapshot.plan ?? "-") " +
+                            String(format: "creditos=%.2f/%.0f (%.3f%%)", credits.used, credits.limit, credits.percent) +
+                            " reset=\(format(credits.resetsAt))"
+                    )
+                    return
+                }
                 print(
                     "\(provider.displayName): disponibilidad=ready plan=\(snapshot.plan ?? "-") " +
                         "corta=\(short) semanal=\(week)"
@@ -245,69 +255,6 @@ func render(_ path: String) -> Int {
     }
 }
 
-/// Vista previa del panel propio de Kiro con las cifras reales del servidor (26-nov) y el resto
-/// ilustrativo: el historial y el detalle todavía no tienen escáner detrás.
-func renderKiro(_ path: String) -> Int {
-    let app = NSApplication.shared
-    app.setActivationPolicy(.accessory)
-    let now = Date()
-    let calendar = Calendar.current
-    let today = calendar.startOfDay(for: now)
-    let credits = CreditUsage(
-        used: 12.19, limit: 10_000,
-        resetsAt: Date(timeIntervalSince1970: 1_796_083_200), overageEnabled: false
-    )
-    let snapshot = Snapshot(plan: "power", fetchedAt: now.addingTimeInterval(-120), credits: credits)
-
-    // 25 días previos que suman 6,11 (lectura de la mañana) y hoy 6,08.
-    let shape: [Double] = [0, 0.4, 0.9, 0.3, 0, 0, 0.5, 0.8, 0.6, 0.2, 0, 0, 0.3,
-                           0.7, 0.5, 0.4, 0, 0, 0.2, 0.6, 0.1, 0, 0, 0.3, 0.31]
-    let scale = 6.11 / shape.reduce(0, +)
-    var days: [CreditDay] = []
-    for (index, value) in shape.enumerated() {
-        let offset = shape.count - index
-        if let start = calendar.date(byAdding: .day, value: -offset, to: today) {
-            days.append(CreditDay(start: start, credits: value * scale))
-        }
-    }
-    days.append(CreditDay(start: today, credits: 6.08))
-
-    let detail = KiroDetail(
-        origins: [
-            KiroDetail.Origin(title: "Zeb", credits: 3.6, sessions: 9),
-            KiroDetail.Origin(title: "Kavero", credits: 2.5, sessions: 6),
-            KiroDetail.Origin(title: "Personal", credits: 5.1, sessions: 1)
-        ],
-        models: [("auto", 9.0), ("sonnet-4.5", 2.2)],
-        topSessions: [
-            KiroDetail.Session(title: "Consultar Tokens Disponibles y Ventana…", origin: "Personal", credits: 5.1),
-            KiroDetail.Session(title: "ERPNext: índices de reportes", origin: "Zeb", credits: 1.3),
-            KiroDetail.Session(title: "Kavero: wizard de cuotas", origin: "Kavero", credits: 0.8)
-        ],
-        firstDay: calendar.date(byAdding: .day, value: -25, to: today),
-        lastScan: now.addingTimeInterval(-90)
-    )
-    var series: [TimedSample] = []
-    let wave: [Double] = [10, 12, 18, 25, 22, 30, 28, 40, 55, 48, 62, 70, 66, 58, 74, 80, 72, 85, 78, 90, 100]
-    for (index, value) in wave.enumerated() {
-        series.append(TimedSample(date: now.addingTimeInterval(-Double(wave.count - 1 - index) * 540), value: value))
-    }
-    do {
-        let outputs = try KiroPanelUI.render(
-            snapshot: snapshot, days: days, detail: detail, detailRange: "Ciclo",
-            pulse: (rate: 2.4, multiple: 1.8, series: series), now: now, to: URL(fileURLWithPath: path)
-        )
-        for output in outputs { print("\(output.url.path) \(Int(output.size.width))x\(Int(output.size.height)) pt") }
-        let strip = URL(fileURLWithPath: path).deletingPathExtension().appendingPathExtension("barra.png")
-        try KiroPanelUI.renderMenuBar(kiroPercent: credits.percent, to: strip)
-        print(strip.path)
-        return 0
-    } catch {
-        fputs("render error: \(error)\n", stderr)
-        return 1
-    }
-}
-
 /// Matriz del historial: cada escenario de `UsageFixtures` en claro y oscuro, con reloj fijo.
 func renderMatrix(_ directory: String) -> Int {
     let app = NSApplication.shared
@@ -368,9 +315,11 @@ if args.count > 1 && args[1] == "--demo" {
 } else if args.count == 3 && args[1] == "--render" {
     exit(Int32(render(args[2])))
 } else if args.count == 3 && args[1] == "--render-kiro" {
-    exit(Int32(renderKiro(args[2])))
+    exit(Int32(KiroPreview.run(args[2])))
 } else if args.count == 3 && args[1] == "--render-matrix" {
     exit(Int32(renderMatrix(args[2])))
+} else if args.count > 1 && args[1] == "--kiro-selftest" {
+    exit(KiroSelfTest.run())
 } else if args.count > 1 && args[1] == "--usage-selftest" {
     exit(UsageSelfTest.run())
 } else if args.count > 1 && args[1] == "--detail-scan-dump" {

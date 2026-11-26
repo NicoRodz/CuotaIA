@@ -11,7 +11,8 @@ import Foundation
 ///   { "id": "claude", "tipo": "claude", "nombre": "Zeb", "insignia": "Z", "activa": true },
 ///   { "id": "claude-kavero", "tipo": "claude", "nombre": "Kavero", "insignia": "K",
 ///     "configDir": "~/.claude-kavero", "activa": false },
-///   { "id": "codex", "tipo": "codex", "nombre": "Codex", "insignia": "X", "activa": false }
+///   { "id": "codex", "tipo": "codex", "nombre": "Codex", "insignia": "X", "activa": false },
+///   { "id": "kiro", "tipo": "kiro", "nombre": "Kiro", "insignia": "K", "activa": true }
 /// ] }
 /// ```
 ///
@@ -40,7 +41,8 @@ enum Accounts {
         Account(id: "claude", tipo: "claude", nombre: "Zeb", insignia: "Z"),
         Account(id: "claude-kavero", tipo: "claude", nombre: "Kavero", insignia: "K",
                 configDir: "~/.claude-kavero"),
-        Account(id: "codex", tipo: "codex", nombre: "Codex", insignia: "X")
+        Account(id: "codex", tipo: "codex", nombre: "Codex", insignia: "X"),
+        Account(id: "kiro", tipo: "kiro", nombre: "Kiro", insignia: "K")
     ]
 
     /// Proveedores de las cuentas activas. Un archivo ilegible no deja la barra vacía: avisa por
@@ -49,10 +51,28 @@ enum Accounts {
         accounts().filter { $0.activa ?? true }.compactMap(provider(for:))
     }
 
+    /// Cuentas de Claude y Codex: las que muestra el ítem principal de la barra. Kiro tiene el suyo.
+    static func mainProviders() -> [QuotaProvider] {
+        providers().filter { !($0 is KiroProvider) }
+    }
+
+    /// El proveedor de Kiro, si su cuenta está activa.
+    static func kiroProvider() -> QuotaProvider? {
+        providers().first { $0 is KiroProvider }
+    }
+
     static func accounts() -> [Account] {
         guard let data = try? Data(contentsOf: file) else { return defaults }
         do {
-            return try JSONDecoder().decode(File.self, from: data).cuentas
+            var accounts = try JSONDecoder().decode(File.self, from: data).cuentas
+            // Kiro se agregó después de que muchos archivos ya existían: si no lo declaran, se
+            // muestra igual (la app lo oculta sola si `kiro-cli` no está) y se apaga con
+            // `"activa": false`.
+            if !accounts.contains(where: { $0.tipo == "kiro" }),
+               let kiro = defaults.first(where: { $0.tipo == "kiro" }) {
+                accounts.append(kiro)
+            }
+            return accounts
         } catch {
             fputs("cuentas.json ilegible, uso las cuentas por defecto: \(error)\n", stderr)
             return defaults
@@ -73,6 +93,8 @@ enum Accounts {
             )
         case "codex":
             return CodexProvider()
+        case "kiro":
+            return KiroProvider()
         default:
             fputs("cuentas.json: tipo desconocido \"\(account.tipo)\" en \(account.id)\n", stderr)
             return nil
