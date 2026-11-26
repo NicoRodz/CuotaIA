@@ -3,13 +3,15 @@ import AppKit
 /// Punto de entrada de la aplicación de barra de estado.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var status: StatusBarController?
+    var kiro: KiroStatusController?
     /// La app siempre se registra para abrir al iniciar sesión; `--demo` no debe tocar eso.
     var registersLogin = true
 
     /// Crea el controlador al terminar de iniciar la aplicación.
     func applicationDidFinishLaunching(_ notification: Notification) {
         if registersLogin { LoginItem().ensureRegistered() }
-        status = StatusBarController(providers: Accounts.providers())
+        status = StatusBarController(providers: Accounts.mainProviders())
+        if let provider = Accounts.kiroProvider() { kiro = KiroStatusController(provider: provider) }
     }
 
     /// Cierra el heartbeat de anclaje: su techo de 90 s vive en el main queue y muere con la app.
@@ -46,6 +48,14 @@ func cliOnce() {
                 let week = snapshot.week.map {
                     String(format: "%.0f%% %@", $0.percent, format($0.resetsAt))
                 } ?? "-"
+                if let credits = snapshot.credits {
+                    print(
+                        "\(provider.displayName): disponibilidad=ready plan=\(snapshot.plan ?? "-") " +
+                            String(format: "creditos=%.2f/%.0f (%.3f%%)", credits.used, credits.limit, credits.percent) +
+                            " reset=\(format(credits.resetsAt))"
+                    )
+                    return
+                }
                 print(
                     "\(provider.displayName): disponibilidad=ready plan=\(snapshot.plan ?? "-") " +
                         "corta=\(short) semanal=\(week)"
@@ -295,8 +305,27 @@ func demo() {
     app.run()
 }
 
+/// Solo el ítem de Kiro, con datos reales y su panel abierto: no toca nada de Claude ni de Codex.
+func kiroDemo() {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    guard let provider = Accounts.kiroProvider() else {
+        print("Kiro no está activo en cuentas.json")
+        exit(1)
+    }
+    let controller = KiroStatusController(provider: provider)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+        controller.openPanel()
+        print("panel abierto")
+        fflush(stdout)
+    }
+    withExtendedLifetime(controller) { app.run() }
+}
+
 let args = CommandLine.arguments
-if args.count > 1 && args[1] == "--demo" {
+if args.count > 1 && args[1] == "--kiro-demo" {
+    kiroDemo()
+} else if args.count > 1 && args[1] == "--demo" {
     demo()
 } else if args.count > 1 && args[1] == "--once" {
     cliOnce()
@@ -304,8 +333,12 @@ if args.count > 1 && args[1] == "--demo" {
     exit(Int32(simulate(args[2])))
 } else if args.count == 3 && args[1] == "--render" {
     exit(Int32(render(args[2])))
+} else if args.count == 3 && args[1] == "--render-kiro" {
+    exit(Int32(KiroPreview.run(args[2])))
 } else if args.count == 3 && args[1] == "--render-matrix" {
     exit(Int32(renderMatrix(args[2])))
+} else if args.count > 1 && args[1] == "--kiro-selftest" {
+    exit(KiroSelfTest.run())
 } else if args.count > 1 && args[1] == "--usage-selftest" {
     exit(UsageSelfTest.run())
 } else if args.count > 1 && args[1] == "--detail-scan-dump" {

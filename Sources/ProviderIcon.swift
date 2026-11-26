@@ -12,6 +12,8 @@ enum ProviderIcon {
             return ["sparkle", "sparkles", "asterisk.circle"]
         }
         switch id {
+        case "kiro":
+            return ["k.square", "k.circle", "k.square.fill"]
         case "codex":
             return [
                 "chevron.left.forwardslash.chevron.right",

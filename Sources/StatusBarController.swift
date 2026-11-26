@@ -211,7 +211,7 @@ final class StatusBarController: NSObject {
             let snapshot = snapshots[provider.id]
             result.append(icon(for: provider, base: base))
             result.append(NSAttributedString(string: " ", attributes: base))
-            number(snapshot?.short?.percent, snapshot: snapshot, into: result, base: base)
+            number(snapshot?.short?.percent ?? snapshot?.credits?.percent, snapshot: snapshot, into: result, base: base)
             if let week = snapshot?.week, week.percent >= 75 {
                 result.append(NSAttributedString(string: "·", attributes: base))
                 number(week.percent, snapshot: snapshot, into: result, base: base)
@@ -261,9 +261,11 @@ final class StatusBarController: NSObject {
             }
         }
 
-        output.append(
-            NSAttributedString(string: String(format: "%.0f%%", percent), attributes: attributes)
-        )
+        // Bajo 1 % (típico de un tope de miles de créditos) el entero diría "0%" para siempre.
+        let text = percent > 0 && percent < 1
+            ? CreditMath.percentText(percent)
+            : String(format: "%.0f%%", percent)
+        output.append(NSAttributedString(string: text, attributes: attributes))
     }
 
     /// Abre el panel sin pasar por el clic, para inspeccionarlo desde la línea de comandos.

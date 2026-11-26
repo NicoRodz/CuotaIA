@@ -1,6 +1,8 @@
 # CuotaIA
 
-Cuánta cuota te queda en **Claude Code** y **Codex**, en la barra de menús de tu Mac.
+Cuánta cuota te queda en **Claude Code**, **Codex** y **Kiro**, en la barra de menús de tu Mac.
+Claude y Codex comparten un ítem; Kiro tiene el suyo, con su propio panel (ciclo mensual de
+créditos, Historial y Detalle de uso por carpeta y por modelo).
 
 ```
  ✳ 39%   ⌘ 4%
@@ -64,6 +66,7 @@ antes de darle acceso a tus credenciales.
 |---|---|---|
 | **Claude Code** | Llavero de macOS, item `Claude Code-credentials` | `api.anthropic.com/api/oauth/usage` |
 | **Codex** | `~/.codex/auth.json` | `chatgpt.com/backend-api/wham/usage` |
+| **Kiro** | `~/Library/Application Support/kiro-cli/data.sqlite3` (token, solo lectura) | `q.<región>.amazonaws.com/getUsageLimits` |
 
 Son las mismas credenciales que ya usan las dos CLI en tu Mac, y los mismos servidores a los que
 ya les hablan.
@@ -73,6 +76,10 @@ ya les hablan.
   valor conocido, atenuado.
 - **No hay servidores de por medio.** Tu Mac le habla directo a Anthropic y a OpenAI. No hay
   telemetría, ni analítica, ni terceros.
+- **Kiro:** el token lo renueva `kiro-cli` cuando se usa; la app nunca lo toca. Con el token vencido
+  muestra la última lectura atenuada. El historial de créditos parte vacío y se llena con cada
+  lectura. El Detalle de uso sale de `~/.kiro/sessions` (créditos por turno, modelo y carpeta,
+  con la misma regla de carpetas que el de Claude) y solo cuenta lo hecho en este Mac.
 - **El historial es local.** Vive en `~/Library/Application Support/CuotaIA/` y no sale de ahí.
 
 > **Aviso.** Ninguno de los dos endpoints es una API pública documentada: son los que usan las
@@ -87,6 +94,11 @@ ya les hablan.
 
 # Probar el detector de anomalías con datos sintéticos (no toca la red)
 ./CuotaIA.app/Contents/MacOS/CuotaIA --simulate fixtures/rafaga.jsonl
+
+# Kiro: tests, panel de muestra a PNG y solo su ítem con datos reales
+./CuotaIA.app/Contents/MacOS/CuotaIA --kiro-selftest
+./CuotaIA.app/Contents/MacOS/CuotaIA --render-kiro /tmp/kiro.png
+./CuotaIA.app/Contents/MacOS/CuotaIA --kiro-demo
 
 # Dibujar el panel a PNG en tema claro y oscuro, sin abrir ventanas
 ./CuotaIA.app/Contents/MacOS/CuotaIA --render /tmp/panel.png
@@ -115,6 +127,11 @@ Sources/
   Models.swift              contratos: QuotaProvider, Snapshot, Severity
   ClaudeProvider.swift      llavero + endpoint de Anthropic
   CodexProvider.swift       auth.json + endpoint de OpenAI
+  KiroProvider.swift        token de kiro-cli + GetUsageLimits
+  KiroSessions.swift        escáner de ~/.kiro/sessions, catálogo de modelos y reducción por rango
+  CreditHistory.swift       lecturas de créditos y estadística diaria
+  KiroPanel.swift           el panel de Kiro (tarjeta, Historial, Detalle de uso)
+  KiroStatusController.swift el ítem de Kiro en la barra
   UsageHistory.swift        muestreo, persistencia y detector
   Notifier.swift            notificaciones y cooldowns
   StatusBarController.swift el ícono, el texto y el timer

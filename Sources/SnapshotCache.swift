@@ -13,6 +13,13 @@ struct SnapshotCache {
         let percent: Double
     }
 
+    private struct Credits: Codable {
+        let used: Double
+        let limit: Double
+        let resetsAt: Double?
+        let overageEnabled: Bool
+    }
+
     private struct Stored: Codable {
         let plan: String?
         let short: Window?
@@ -20,6 +27,8 @@ struct SnapshotCache {
         let details: [Detail]
         let fetchedAt: Double?
         let reportsShortWindow: Bool
+        /// Solo Kiro; ausente en los snapshots guardados antes de que existiera.
+        var credits: Credits?
     }
 
     let directory: URL
@@ -43,7 +52,10 @@ struct SnapshotCache {
             week: window(snapshot.week),
             details: snapshot.details.map { Detail(label: $0.label, percent: $0.percent) },
             fetchedAt: snapshot.fetchedAt?.timeIntervalSince1970,
-            reportsShortWindow: snapshot.reportsShortWindow
+            reportsShortWindow: snapshot.reportsShortWindow,
+            credits: snapshot.credits.map {
+                Credits(used: $0.used, limit: $0.limit, resetsAt: $0.resetsAt?.timeIntervalSince1970, overageEnabled: $0.overageEnabled)
+            }
         )
         guard let data = try? JSONEncoder().encode(stored) else { return }
         try? FileManager.default.createDirectory(
@@ -69,6 +81,12 @@ struct SnapshotCache {
             fetchedAt: stored.fetchedAt.map(Date.init(timeIntervalSince1970:))
         )
         snapshot.reportsShortWindow = stored.reportsShortWindow
+        snapshot.credits = stored.credits.map {
+            CreditUsage(
+                used: $0.used, limit: $0.limit,
+                resetsAt: $0.resetsAt.map(Date.init(timeIntervalSince1970:)), overageEnabled: $0.overageEnabled
+            )
+        }
         return snapshot
     }
 }

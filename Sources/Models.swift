@@ -36,6 +36,21 @@ struct QuotaDetail {
     let percent: Double
 }
 
+/// Consumo mensual medido en créditos, como el de Kiro: un solo tope por ciclo de facturación,
+/// sin ventana de 5 h ni semanal.
+struct CreditUsage {
+    let used: Double
+    let limit: Double
+    let resetsAt: Date?
+    /// Si el plan permite seguir gastando (con cargo) al agotar el tope.
+    let overageEnabled: Bool
+
+    /// Porcentaje del tope ya consumido.
+    var percent: Double {
+        limit > 0 ? used / limit * 100 : 0
+    }
+}
+
 /// Foto del estado de un proveedor en un instante determinado.
 struct Snapshot {
     var plan: String?
@@ -50,15 +65,17 @@ struct Snapshot {
     /// `short == nil` es ambiguo: puede ser "no hay ventana activa" o "la respuesta ni mencionó la
     /// ventana". Quien decida algo a partir de una ventana ausente necesita distinguir los dos casos.
     var reportsShortWindow = true
+    /// Consumo mensual en créditos; solo lo llenan los proveedores de ciclo mensual (Kiro).
+    var credits: CreditUsage?
 
     /// Indica si el proveedor todavía no entregó ninguna ventana de cuota.
     var isEmpty: Bool {
-        short == nil && week == nil
+        short == nil && week == nil && credits == nil
     }
 
     /// Obtiene el porcentaje que manda el color del ícono en la barra.
     var worstPercent: Double {
-        max(short?.percent ?? 0, week?.percent ?? 0)
+        max(short?.percent ?? 0, week?.percent ?? 0, credits?.percent ?? 0)
     }
 }
 
