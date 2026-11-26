@@ -305,8 +305,27 @@ func demo() {
     app.run()
 }
 
+/// Solo el ítem de Kiro, con datos reales y su panel abierto: no toca nada de Claude ni de Codex.
+func kiroDemo() {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    guard let provider = Accounts.kiroProvider() else {
+        print("Kiro no está activo en cuentas.json")
+        exit(1)
+    }
+    let controller = KiroStatusController(provider: provider)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+        controller.openPanel()
+        print("panel abierto")
+        fflush(stdout)
+    }
+    withExtendedLifetime(controller) { app.run() }
+}
+
 let args = CommandLine.arguments
-if args.count > 1 && args[1] == "--demo" {
+if args.count > 1 && args[1] == "--kiro-demo" {
+    kiroDemo()
+} else if args.count > 1 && args[1] == "--demo" {
     demo()
 } else if args.count > 1 && args[1] == "--once" {
     cliOnce()

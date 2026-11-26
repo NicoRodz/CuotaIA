@@ -155,6 +155,13 @@ final class KiroStatusController: NSObject {
         return result
     }
 
+    /// Abre el panel sin pasar por el clic, para inspeccionarlo desde la línea de comandos.
+    func openPanel() {
+        guard let button = item.button else { return }
+        store.requestScan()
+        panel.show(relativeTo: button, item: item)
+    }
+
     @objc private func clicked(_ sender: Any?) {
         guard let button = item.button, let event = NSApp.currentEvent else { return }
         if event.type == .rightMouseUp {
