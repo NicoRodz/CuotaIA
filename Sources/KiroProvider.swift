@@ -115,18 +115,11 @@ struct KiroAuth {
         return arn
     }
 
-    /// ISO-8601 con fracción de cualquier largo (`…41.817398Z`): el formateador del sistema solo
-    /// acepta milisegundos, así que se recorta la fracción a tres dígitos.
+    /// ISO-8601 con o sin fracción de segundo (`…41.817398Z` o `…41Z`).
     static func parseDate(_ string: String) -> Date? {
-        var text = string
-        if let dot = text.firstIndex(of: "."), let zone = text.lastIndex(where: { $0 == "Z" || $0 == "+" || $0 == "-" }),
-           dot < zone {
-            let fraction = text[text.index(after: dot)..<zone]
-            text.replaceSubrange(text.index(after: dot)..<zone, with: String(fraction.prefix(3)).padding(toLength: 3, withPad: "0", startingAt: 0))
-        }
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: text) { return date }
+        if let date = formatter.date(from: string) { return date }
         formatter.formatOptions = [.withInternetDateTime]
         return formatter.date(from: string)
     }

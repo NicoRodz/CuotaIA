@@ -142,7 +142,8 @@ enum KiroSelfTest {
         check("historial: suma las diferencias por día", near(daily.map(\.credits).reduce(0, +), 4.5), "\(daily.map(\.credits))")
         check("historial: la primera lectura no aporta (parte vacío)", !daily.contains { near($0.credits, 1.0) })
 
-        let crossing = [sample(-2, 9.0, reset: reset.addingTimeInterval(-30 * day)), sample(-1, 1.0)]
+        // El salto es positivo a propósito: solo la regla del reset puede descartarlo.
+        let crossing = [sample(-2, 1.0, reset: reset.addingTimeInterval(-30 * day)), sample(-1, 9.0)]
         check("historial: un par que cruza un reset no aporta", CreditHistoryMath.dailyCredits(samples: crossing, calendar: utc).isEmpty)
         let drop = [sample(-2, 5.0), sample(-1, 4.0)]
         check("historial: un contador que baja no aporta", CreditHistoryMath.dailyCredits(samples: drop, calendar: utc).isEmpty)
