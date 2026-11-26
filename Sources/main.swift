@@ -165,7 +165,6 @@ func render(_ path: String) -> Int {
         availability: .noAccount("sin cuenta")
     )
     let codex = RenderProvider(id: "codex", displayName: "Codex", badge: "X")
-    let kiro = RenderProvider(id: "kiro", displayName: "Kiro", badge: "K")
     // Reloj fijo y ritmos fijados: la marca de ritmo y las líneas de proyección dependen de `now`.
     let hour: TimeInterval = 3_600
     let snapshots: [String: Snapshot] = [
@@ -179,21 +178,6 @@ func render(_ path: String) -> Int {
             fetchedAt: now.addingTimeInterval(-120)
         ),
         "claude-kavero": Snapshot(error: QuotaError("sin cuenta")),
-        // Cifras reales de GetUsageLimits (26-nov): 6,11 de 10.000 créditos, ciclo que cierra el
-        // 1-dic 00:00 UTC. El reparto por origen es ilustrativo hasta que exista el escáner local.
-        "kiro": Snapshot(
-            plan: "power",
-            details: [
-                QuotaDetail(label: "Zeb", percent: 58),
-                QuotaDetail(label: "Kavero", percent: 27),
-                QuotaDetail(label: "Personal", percent: 15)
-            ],
-            fetchedAt: now.addingTimeInterval(-120),
-            credits: CreditUsage(
-                used: 6.11, limit: 10_000,
-                resetsAt: Date(timeIntervalSince1970: 1_796_083_200), overageEnabled: false
-            )
-        ),
         // Dato de hace 14 min (más de dos ciclos): reloj marcado. Semana a 9 h del reset con 30 %
         // usado: "úsalo o piérdelo". 5 h a 4 %: bajo el mínimo, sin proyección.
         "codex": Snapshot(
@@ -239,7 +223,7 @@ func render(_ path: String) -> Int {
                     .appendingPathExtension(base.pathExtension.isEmpty ? "png" : base.pathExtension)
             }
             let outputs = try PanelUI.render(
-                providers: [claude, kavero, kiro, codex],
+                providers: [claude, kavero, codex],
                 snapshots: snapshots,
                 context: context,
                 history: history,
@@ -254,6 +238,69 @@ func render(_ path: String) -> Int {
                 print("\(output.url.path) \(Int(output.size.width))x\(Int(output.size.height)) pt")
             }
         }
+        return 0
+    } catch {
+        fputs("render error: \(error)\n", stderr)
+        return 1
+    }
+}
+
+/// Vista previa del panel propio de Kiro con las cifras reales del servidor (26-nov) y el resto
+/// ilustrativo: el historial y el detalle todavía no tienen escáner detrás.
+func renderKiro(_ path: String) -> Int {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let now = Date()
+    let calendar = Calendar.current
+    let today = calendar.startOfDay(for: now)
+    let credits = CreditUsage(
+        used: 12.19, limit: 10_000,
+        resetsAt: Date(timeIntervalSince1970: 1_796_083_200), overageEnabled: false
+    )
+    let snapshot = Snapshot(plan: "power", fetchedAt: now.addingTimeInterval(-120), credits: credits)
+
+    // 25 días previos que suman 6,11 (lectura de la mañana) y hoy 6,08.
+    let shape: [Double] = [0, 0.4, 0.9, 0.3, 0, 0, 0.5, 0.8, 0.6, 0.2, 0, 0, 0.3,
+                           0.7, 0.5, 0.4, 0, 0, 0.2, 0.6, 0.1, 0, 0, 0.3, 0.31]
+    let scale = 6.11 / shape.reduce(0, +)
+    var days: [CreditDay] = []
+    for (index, value) in shape.enumerated() {
+        let offset = shape.count - index
+        if let start = calendar.date(byAdding: .day, value: -offset, to: today) {
+            days.append(CreditDay(start: start, credits: value * scale))
+        }
+    }
+    days.append(CreditDay(start: today, credits: 6.08))
+
+    let detail = KiroDetail(
+        origins: [
+            KiroDetail.Origin(title: "Zeb", credits: 3.6, sessions: 9),
+            KiroDetail.Origin(title: "Kavero", credits: 2.5, sessions: 6),
+            KiroDetail.Origin(title: "Personal", credits: 5.1, sessions: 1)
+        ],
+        models: [("auto", 9.0), ("sonnet-4.5", 2.2)],
+        topSessions: [
+            KiroDetail.Session(title: "Consultar Tokens Disponibles y Ventana…", origin: "Personal", credits: 5.1),
+            KiroDetail.Session(title: "ERPNext: índices de reportes", origin: "Zeb", credits: 1.3),
+            KiroDetail.Session(title: "Kavero: wizard de cuotas", origin: "Kavero", credits: 0.8)
+        ],
+        firstDay: calendar.date(byAdding: .day, value: -25, to: today),
+        lastScan: now.addingTimeInterval(-90)
+    )
+    var series: [TimedSample] = []
+    let wave: [Double] = [10, 12, 18, 25, 22, 30, 28, 40, 55, 48, 62, 70, 66, 58, 74, 80, 72, 85, 78, 90, 100]
+    for (index, value) in wave.enumerated() {
+        series.append(TimedSample(date: now.addingTimeInterval(-Double(wave.count - 1 - index) * 540), value: value))
+    }
+    do {
+        let outputs = try KiroPanelUI.render(
+            snapshot: snapshot, days: days, detail: detail, detailRange: "Ciclo",
+            pulse: (rate: 2.4, multiple: 1.8, series: series), now: now, to: URL(fileURLWithPath: path)
+        )
+        for output in outputs { print("\(output.url.path) \(Int(output.size.width))x\(Int(output.size.height)) pt") }
+        let strip = URL(fileURLWithPath: path).deletingPathExtension().appendingPathExtension("barra.png")
+        try KiroPanelUI.renderMenuBar(kiroPercent: credits.percent, to: strip)
+        print(strip.path)
         return 0
     } catch {
         fputs("render error: \(error)\n", stderr)
@@ -320,6 +367,8 @@ if args.count > 1 && args[1] == "--demo" {
     exit(Int32(simulate(args[2])))
 } else if args.count == 3 && args[1] == "--render" {
     exit(Int32(render(args[2])))
+} else if args.count == 3 && args[1] == "--render-kiro" {
+    exit(Int32(renderKiro(args[2])))
 } else if args.count == 3 && args[1] == "--render-matrix" {
     exit(Int32(renderMatrix(args[2])))
 } else if args.count > 1 && args[1] == "--usage-selftest" {
