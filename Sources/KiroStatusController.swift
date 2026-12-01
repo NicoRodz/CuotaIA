@@ -44,7 +44,13 @@ final class KiroStatusController: NSObject {
         self.timer = timer
         // Redibuja el panel abierto cada 30 s para que "hace N min" y la cuenta atrás no se queden quietos.
         let clock = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
-            guard let self = self, self.panel.isOpen else { return }
+            guard let self = self else { return }
+            // Pasó el reset de 00:00 UTC: se pide la lectura del ciclo nuevo sin esperar los 5 min.
+            if let credits = self.snapshot?.credits, CreditMath.isClosed(credits, now: Date()),
+               Date().timeIntervalSince(self.snapshot?.fetchedAt ?? .distantPast) > 60 {
+                self.requestRefresh(force: false)
+            }
+            guard self.panel.isOpen else { return }
             self.panel.tick()
         }
         RunLoop.main.add(clock, forMode: .common)
@@ -137,10 +143,11 @@ final class KiroStatusController: NSObject {
             result.append(NSAttributedString(string: provider.badge, attributes: base))
         }
         result.append(NSAttributedString(string: " ", attributes: base))
-        guard let percent = snapshot?.credits?.percent else {
+        guard let credits = snapshot?.credits, !CreditMath.isClosed(credits, now: Date()) else {
             result.append(NSAttributedString(string: "--%", attributes: base))
             return result
         }
+        let percent = credits.percent
         var attributes = base
         if snapshot?.error != nil {
             attributes[.foregroundColor] = NSColor.tertiaryLabelColor

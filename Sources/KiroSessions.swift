@@ -47,6 +47,22 @@ struct KiroDetail {
 
     /// Créditos medidos en las sesiones de este Mac.
     var measured: Double { origins.reduce(0) { $0 + $1.credits } }
+
+    /// Modelos que siempre se ven y modelos que quedan tras el toggle. Se ven los de mayor gasto
+    /// hasta cubrir `coverage` del gasto en modelos, con tope de `limit` filas; el resto (usados
+    /// de menor gasto y sin uso) queda plegado.
+    func modelSplit(coverage: Double = 0.9, limit: Int = 5) -> (top: [ModelRow], rest: [ModelRow]) {
+        let used = models.filter { $0.credits > 0 }.sorted { $0.credits > $1.credits }
+        let total = used.reduce(0) { $0 + $1.credits }
+        var top: [ModelRow] = []
+        var covered = 0.0
+        for row in used where top.count < limit && covered < coverage * total {
+            top.append(row)
+            covered += row.credits
+        }
+        let shown = Set(top.map(\.name))
+        return (top, models.filter { !shown.contains($0.name) })
+    }
 }
 
 /// Lógica pura del detalle de uso de Kiro: lee los mensajes de una sesión y los reduce a un rango.

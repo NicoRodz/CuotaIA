@@ -11,7 +11,7 @@ enum DetailGroup: String, CaseIterable, Codable {
     var title: String {
         switch self {
         case .zebrands: return "Zebrands"
-        case .kavero: return "Kavero"
+        case .kavero: return "KBrands SPA"
         case .home: return "Home"
         case .tmp: return "tmp/bench"
         case .otros: return "Otros"

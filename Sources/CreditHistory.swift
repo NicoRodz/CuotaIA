@@ -17,10 +17,10 @@ struct CreditDayStats: Equatable {
 
 /// Aritmética del historial de créditos. Sin IO ni reloj propio: recibe el calendario y `now`.
 enum CreditHistoryMath {
-    /// Créditos consumidos por día local. Cada par de lecturas seguidas del mismo ciclo aporta su
+    /// Créditos consumidos por día UTC (el día de la cuota de Kiro). Cada par de lecturas seguidas del mismo ciclo aporta su
     /// diferencia al día de la lectura más reciente. Un par que cruza un reset, o cuyo contador
     /// baja, no aporta nada: no hay forma de saber cuánto se gastó antes y después del corte.
-    static func dailyCredits(samples: [CreditSample], calendar: Calendar = .current) -> [CreditDay] {
+    static func dailyCredits(samples: [CreditSample], calendar: Calendar = KiroRanges.utc) -> [CreditDay] {
         let ordered = samples.sorted { $0.t < $1.t }
         var perDay: [Date: Double] = [:]
         for (previous, next) in zip(ordered, ordered.dropFirst()) {
@@ -40,7 +40,7 @@ enum CreditHistoryMath {
         samples: [CreditSample],
         from: Date,
         now: Date,
-        calendar: Calendar = .current
+        calendar: Calendar = KiroRanges.utc
     ) -> CreditDayStats? {
         guard samples.count >= 2, let first = samples.map(\.t).min() else { return nil }
         let today = calendar.startOfDay(for: now)

@@ -40,6 +40,8 @@ enum KiroSelfTest {
         cycle()
         history()
         ranges()
+        utcBoundary()
+        axisAndModels()
         sessions()
         catalog()
         store()
@@ -187,6 +189,77 @@ enum KiroSelfTest {
         check("gráfico vacío: sin lecturas no hay línea ni barras", empty.line.isEmpty && empty.bars.isEmpty)
     }
 
+    // MARK: Frontera de mes UTC vs hora de Chile
+
+    /// 2026-12-01 01:18 UTC = 2026-11-30 22:18 en Santiago (UTC-3): el ciclo de Kiro ya reinició,
+    /// pero en hora local todavía es noviembre. Todo debe seguir al reloj UTC.
+    private static let edge = Date(timeIntervalSince1970: 1_796_087_880)
+    private static let newReset = Date(timeIntervalSince1970: 1_798_761_600)
+
+    private static func utcBoundary() {
+        var santiago = Calendar(identifier: .gregorian)
+        santiago.timeZone = TimeZone(identifier: "America/Santiago")!
+        check("UTC: el caso de borde es otro día en Santiago", santiago.component(.day, from: edge) == 30 && utc.component(.day, from: edge) == 1)
+        check("UTC: 'Hoy' parte a las 00:00 UTC, no a medianoche de Chile", KiroRanges.start(days: 1, now: edge) == reset, "\(KiroRanges.start(days: 1, now: edge))")
+        check("UTC: 7 d parte 6 días UTC antes", KiroRanges.start(days: 7, now: edge) == reset.addingTimeInterval(-6 * day))
+
+        let flow = [
+            CreditSample(t: reset.timeIntervalSince1970 - 1_800, used: 0.5, reset: reset.timeIntervalSince1970),
+            CreditSample(t: reset.timeIntervalSince1970 - 600, used: 0.8, reset: reset.timeIntervalSince1970),
+            CreditSample(t: reset.timeIntervalSince1970 + 600, used: 1.0, reset: reset.timeIntervalSince1970),
+            CreditSample(t: reset.timeIntervalSince1970 + 1_800, used: 2.0, reset: reset.timeIntervalSince1970)
+        ]
+        let daily = CreditHistoryMath.dailyCredits(samples: flow)
+        check("UTC: el historial separa 30-nov y 1-dic aunque en Chile sean el mismo día",
+              daily.count == 2 && daily[0].start == reset.addingTimeInterval(-day) && daily[1].start == reset
+                && near(daily[0].credits, 0.3) && near(daily[1].credits, 1.2), "\(daily)")
+
+        check("UTC: reset vencido avanza al cierre del mes siguiente", KiroRanges.effectiveReset(reset, now: edge) == newReset)
+        check("UTC: reset vigente no se mueve", KiroRanges.effectiveReset(reset, now: now) == reset)
+        check("UTC: el ciclo vigente parte el 1-dic 00:00 UTC", KiroRanges.cycleStart(resetsAt: KiroRanges.effectiveReset(reset, now: edge)) == reset)
+        let stale = CreditUsage(used: 9_000, limit: 10_000, resetsAt: reset, overageEnabled: false)
+        check("UTC: tras el reset el dato anterior se marca cerrado", CreditMath.isClosed(stale, now: edge) && !CreditMath.isClosed(stale, now: now))
+
+        // Lecturas del ciclo que cerró (su reset es el viejo): no deben pintar el gasto del mes nuevo.
+        let old = [sample(-3, 9_000.0), sample(-1, 9_500.0)]
+        let chart = KiroRanges.chart(range: .cycle, samples: old, resetsAt: reset, now: edge)
+        check("UTC: tras el reset el gráfico del ciclo no arrastra el gasto del mes anterior",
+              chart.bars.isEmpty && chart.line.isEmpty && chart.start == reset && chart.end == newReset, "\(chart.bars) \(chart.line)")
+
+        let turns = [
+            KiroTurn(t: reset.timeIntervalSince1970 - 3_600, c: 7, m: "auto"),
+            KiroTurn(t: reset.timeIntervalSince1970 + 1_800, c: 0.4, m: "auto")
+        ]
+        let records = [KiroSessionRecord(id: "a", group: "zebrands", turns: turns, size: 1, mtime: 1)]
+        let start = KiroRanges.cycleStart(resetsAt: KiroRanges.effectiveReset(reset, now: edge))!
+        let cycle = KiroSessions.summarize(records: records, from: start, to: edge, catalog: [], lastScan: nil)
+        check("UTC: el detalle del ciclo cuenta solo desde el 1-dic UTC", near(cycle.measured, 0.4), "\(cycle.measured)")
+        let today = KiroSessions.summarize(records: records, from: KiroRanges.start(days: 1, now: edge), to: edge, catalog: [], lastScan: nil)
+        check("UTC: 'Hoy' excluye el turno de 30-nov 23:00 UTC", near(today.measured, 0.4), "\(today.measured)")
+    }
+
+    // MARK: Eje del historial y lista de modelos
+
+    private static func axisAndModels() {
+        check("eje: con 6 créditos y cuota 10.000 el tope es 10.000, no 20.000", CreditChartView.axisTop(peak: 6.11, limit: 10_000) == 10_000)
+        check("eje: el dato igual a la cuota no duplica por redondeo", CreditChartView.axisTop(peak: 10_000, limit: 10_000) == 10_000)
+        check("eje: el dato sobre la cuota usa el techo redondo", CreditChartView.axisTop(peak: 12_000, limit: 10_000) == 20_000)
+        check("eje: sin cuota (7 d, 30 d) usa el techo redondo", CreditChartView.axisTop(peak: 6.11, limit: nil) == 10)
+
+        func row(_ name: String, _ credits: Double) -> KiroDetail.ModelRow {
+            KiroDetail.ModelRow(name: name, credits: credits, turns: credits > 0 ? 1 : 0, multiplier: 1)
+        }
+        let long = KiroDetail(models: [row("a", 50), row("b", 30), row("c", 12), row("d", 5), row("e", 2), row("f", 1), row("g", 0), row("h", 0)])
+        let split = long.modelSplit()
+        check("modelos: se ven los que cubren el 90 % del gasto", split.top.map(\.name) == ["a", "b", "c"], "\(split.top.map(\.name))")
+        check("modelos: el resto (usados menores y sin uso) queda plegado", split.rest.map(\.name) == ["d", "e", "f", "g", "h"], "\(split.rest.map(\.name))")
+        let flat = KiroDetail(models: (0..<9).map { row("m\($0)", 10) })
+        check("modelos: tope de 5 filas visibles", flat.modelSplit().top.count == 5 && flat.modelSplit().rest.count == 4)
+        let none = KiroDetail(models: [row("a", 0), row("b", 0)]).modelSplit()
+        check("modelos: sin gasto todo queda plegado", none.top.isEmpty && none.rest.count == 2)
+        check("marcas: Kavero se muestra como KBrands SPA", DetailGroup.kavero.title == "KBrands SPA")
+    }
+
     // MARK: Sesiones
 
     private static func line(_ stamp: String, _ payload: String) -> String {
@@ -237,7 +310,7 @@ enum KiroSelfTest {
         let catalog = [KiroModel(id: "auto", multiplier: 1), KiroModel(id: "claude-opus-4.7", multiplier: 2.2), KiroModel(id: "glm-5", multiplier: 0.5)]
         let week = KiroSessions.summarize(records: records, from: now.addingTimeInterval(-7 * day), to: now, catalog: catalog, lastScan: nil)
         check("detalle: el rango deja fuera lo anterior", near(week.measured, 4), "\(week.measured)")
-        check("detalle: carpetas ordenadas por créditos", week.origins.map(\.title) == ["Kavero", "Zebrands"], "\(week.origins.map(\.title))")
+        check("detalle: carpetas ordenadas por créditos", week.origins.map(\.title) == ["KBrands SPA", "Zebrands"], "\(week.origins.map(\.title))")
         check("detalle: cuenta sesiones con turnos en el rango", week.origins.map(\.sessions) == [1, 1])
         check("detalle: lista todo el catálogo más lo usado fuera de él", Set(week.models.map(\.name)) == ["auto", "claude-opus-4.7", "glm-5", "modelo-retirado"], "\(week.models.map(\.name))")
         check("detalle: los modelos sin uso quedan con cero", week.models.first { $0.name == "glm-5" }?.credits == 0)

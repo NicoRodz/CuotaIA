@@ -1,6 +1,6 @@
 import AppKit
 
-/// Consumo de créditos de un día (hora local).
+/// Consumo de créditos de un día (UTC, el día de la cuota de Kiro).
 struct CreditDay {
     let start: Date
     let credits: Double
@@ -47,16 +47,31 @@ struct CreditChartData {
 
 /// Datos del gráfico y de las estadísticas para un rango. Sin AppKit.
 enum KiroRanges {
+    /// Calendario del ciclo de Kiro: la cuota se reinicia a las 00:00 UTC, así que los días, los
+    /// meses y los rangos se cuentan en UTC y no en la hora local.
+    static let utc: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC") ?? .current
+        return calendar
+    }()
+
+    /// Reset vigente. Si el dato guardado ya venció (el ciclo cerró y aún no llega la lectura
+    /// nueva), avanza de mes en mes hasta el próximo cierre en UTC en vez de seguir midiendo el
+    /// ciclo que terminó.
+    static func effectiveReset(_ resetsAt: Date?, now: Date) -> Date? {
+        guard var reset = resetsAt else { return nil }
+        while reset <= now, let next = utc.date(byAdding: .month, value: 1, to: reset) { reset = next }
+        return reset
+    }
+
     /// Inicio del ciclo: un mes calendario antes del reset (el ciclo cierra a las 00:00 UTC).
     static func cycleStart(resetsAt: Date?) -> Date? {
         guard let resetsAt = resetsAt else { return nil }
-        var utc = Calendar(identifier: .gregorian)
-        utc.timeZone = TimeZone(identifier: "UTC") ?? .current
         return utc.date(byAdding: .month, value: -1, to: resetsAt)
     }
 
-    /// Primer instante del rango en días calendario locales (`days` incluye hoy).
-    static func start(days: Int, now: Date, calendar: Calendar = .current) -> Date {
+    /// Primer instante del rango en días calendario UTC (`days` incluye hoy).
+    static func start(days: Int, now: Date, calendar: Calendar = KiroRanges.utc) -> Date {
         let today = calendar.startOfDay(for: now)
         return calendar.date(byAdding: .day, value: -(days - 1), to: today) ?? today
     }
@@ -67,10 +82,11 @@ enum KiroRanges {
     static func chart(
         range: KiroHistoryRange,
         samples: [CreditSample],
-        resetsAt: Date?,
+        resetsAt rawReset: Date?,
         now: Date,
-        calendar: Calendar = .current
+        calendar: Calendar = KiroRanges.utc
     ) -> CreditChartData {
+        let resetsAt = effectiveReset(rawReset, now: now)
         let today = calendar.startOfDay(for: now)
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) ?? now
         var data = CreditChartData()
@@ -103,10 +119,11 @@ enum KiroRanges {
     /// Marcas del eje X: días 1, 8, 15, 22 y 29 en el ciclo y en 30 d; cada día (con su nombre)
     /// en 7 d.
     static func ticks(
-        range: KiroHistoryRange, start: Date, end: Date, calendar: Calendar = .current
+        range: KiroHistoryRange, start: Date, end: Date, calendar: Calendar = KiroRanges.utc
     ) -> [(date: Date, label: String)] {
         let names = DateFormatter()
         names.locale = Locale(identifier: "es_CL")
+        names.timeZone = calendar.timeZone
         names.dateFormat = range == .week ? "EEE" : "MMM"
         var result: [(Date, String)] = []
         var day = calendar.startOfDay(for: start)
@@ -133,6 +150,8 @@ final class CreditChartView: NSView {
     var data = CreditChartData() { didSet { needsDisplay = true } }
     var now = Date()
     var projected: Double?
+    /// Tope de la cuota. Con él, el eje del ciclo llega a la cuota y no al siguiente techo redondo.
+    var limit: Double?
 
     static let height: CGFloat = 84
     private let gutter: CGFloat = 24
@@ -151,7 +170,7 @@ final class CreditChartView: NSView {
         func x(_ t: Double) -> CGFloat { plot.minX + plot.width * CGFloat((t - start) / span) }
 
         let peak = max(data.line.map(\.v).max() ?? 0, projected ?? 0, data.bars.map(\.credits).max() ?? 0)
-        let top = Self.niceMax(peak)
+        let top = Self.axisTop(peak: peak, limit: limit)
         func y(_ value: Double) -> CGFloat { plot.minY + plot.height * CGFloat(min(1, max(0, value / top))) }
 
         drawAxis(plot: plot, x: x)
@@ -242,6 +261,13 @@ final class CreditChartView: NSView {
         )
     }
 
+    /// Techo del eje Y: la cuota si el dato cabe en ella (10.000, no 20.000 por redondeo) y, si no,
+    /// el techo redondo del dato. Sin cuota (7 d y 30 d), el techo redondo.
+    static func axisTop(peak: Double, limit: Double?) -> Double {
+        if let limit = limit, limit > 0, peak <= limit { return limit }
+        return niceMax(peak)
+    }
+
     /// Techo "redondo" del eje Y (1, 2, 5, 10, 20, 50…) con un 10 % de aire sobre el máximo.
     static func niceMax(_ value: Double) -> Double {
         let target = max(value, 1) * 1.1
@@ -273,6 +299,8 @@ final class KiroPanel: NSObject {
     static let historyRangeKey = "kiroHistorialRango"
     static let detailOpenKey = "kiroDetalleAbierto"
     static let detailRangeKey = "kiroDetalleRango"
+    static let brandsOpenKey = "kiroDetalleMarcasAbierto"
+    static let moreModelsOpenKey = "kiroDetalleOtrosModelosAbierto"
     private static let rowWidth = PanelChrome.rowWidth
 
     var onRefresh: (() -> Void)?
@@ -284,6 +312,8 @@ final class KiroPanel: NSObject {
     private var detailRange: KiroDetailRange
     private var historyOpen: Bool
     private var detailOpen: Bool
+    private var brandsOpen: Bool
+    private var moreModelsOpen: Bool
 
     override init() {
         let defaults = UserDefaults.standard
@@ -291,6 +321,8 @@ final class KiroPanel: NSObject {
         detailRange = KiroDetailRange(rawValue: defaults.object(forKey: Self.detailRangeKey) as? Int ?? 7) ?? .week
         historyOpen = defaults.object(forKey: Self.historyOpenKey) as? Bool ?? true
         detailOpen = defaults.object(forKey: Self.detailOpenKey) as? Bool ?? false
+        brandsOpen = defaults.object(forKey: Self.brandsOpenKey) as? Bool ?? false
+        moreModelsOpen = defaults.object(forKey: Self.moreModelsOpenKey) as? Bool ?? false
         glass = PanelChrome.makeRoot(glass: true, appearance: nil)
         super.init()
         PanelChrome.installContent(content, in: glass)
@@ -298,12 +330,17 @@ final class KiroPanel: NSObject {
     }
 
     /// Constructor del renderizador: sin vidrio, sin preferencias reales.
-    private init(root: NSView, historyRange: KiroHistoryRange, detailRange: KiroDetailRange, detailOpen: Bool) {
+    private init(
+        root: NSView, historyRange: KiroHistoryRange, detailRange: KiroDetailRange, detailOpen: Bool,
+        brandsOpen: Bool, moreModelsOpen: Bool
+    ) {
         glass = root
         self.historyRange = historyRange
         self.detailRange = detailRange
         historyOpen = true
         self.detailOpen = detailOpen
+        self.brandsOpen = brandsOpen
+        self.moreModelsOpen = moreModelsOpen
         super.init()
         PanelChrome.installContent(content, in: root)
     }
@@ -352,6 +389,8 @@ final class KiroPanel: NSObject {
         historyRange: KiroHistoryRange,
         detailRange: KiroDetailRange,
         detailOpen: Bool,
+        brandsOpen: Bool = false,
+        moreModelsOpen: Bool = false,
         to url: URL
     ) throws -> [(url: URL, size: NSSize)] {
         let appearances: [(String, NSAppearance.Name)] = [("light", .aqua), ("dark", .darkAqua)]
@@ -359,7 +398,8 @@ final class KiroPanel: NSObject {
             let appearance = NSAppearance(named: name)!
             let root = PanelChrome.makeRoot(glass: false, appearance: appearance)
             let panel = KiroPanel(
-                root: root, historyRange: historyRange, detailRange: detailRange, detailOpen: detailOpen
+                root: root, historyRange: historyRange, detailRange: detailRange, detailOpen: detailOpen,
+                brandsOpen: brandsOpen, moreModelsOpen: moreModelsOpen
             )
             panel.model = model
             panel.populate()
@@ -414,12 +454,12 @@ final class KiroPanel: NSObject {
         if let status = statusMessage() {
             box.addArrangedSubview(PanelChrome.label(status, size: 11, color: .tertiaryLabelColor))
         }
-        if let credits = model.snapshot?.credits {
+        if let credits = model.snapshot?.credits, CreditMath.isClosed(credits, now: now) {
+            box.addArrangedSubview(
+                PanelChrome.label("ciclo reiniciado · esperando la primera lectura nueva", size: 11, color: .tertiaryLabelColor)
+            )
+        } else if let credits = model.snapshot?.credits {
             box.addArrangedSubview(creditsBlock(credits))
-            let detail = detailSummary(range: .cycle)
-            for origin in detail.origins {
-                box.addArrangedSubview(originRow(origin.title, percent: origin.credits / detail.measured * 100))
-            }
             if let pulse = pulseRow() { box.addArrangedSubview(pulse) }
         }
         return box
@@ -504,41 +544,6 @@ final class KiroPanel: NSObject {
         return box
     }
 
-    private func originRow(_ name: String, percent: Double) -> NSView {
-        let indent: CGFloat = 12
-        let width = Self.rowWidth - indent
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.translatesAutoresizingMaskIntoConstraints = false
-        row.widthAnchor.constraint(equalToConstant: width).isActive = true
-        row.addArrangedSubview(PanelChrome.label(name, size: 11, color: .secondaryLabelColor))
-        row.addArrangedSubview(PanelChrome.expander())
-        row.addArrangedSubview(
-            PanelChrome.label(String(format: "%.0f%%", percent), size: 11, color: .secondaryLabelColor, mono: true)
-        )
-        let bar = DetailBar()
-        bar.fraction = percent / 100
-        bar.translatesAutoresizingMaskIntoConstraints = false
-        bar.heightAnchor.constraint(equalToConstant: 4).isActive = true
-        bar.widthAnchor.constraint(equalToConstant: width).isActive = true
-        let column = NSStackView()
-        column.orientation = .vertical
-        column.spacing = 4
-        column.alignment = .leading
-        column.translatesAutoresizingMaskIntoConstraints = false
-        column.widthAnchor.constraint(equalToConstant: width).isActive = true
-        column.addArrangedSubview(row)
-        column.addArrangedSubview(bar)
-        let spacer = NSView()
-        spacer.translatesAutoresizingMaskIntoConstraints = false
-        spacer.widthAnchor.constraint(equalToConstant: indent).isActive = true
-        let indented = PanelChrome.horizontal()
-        indented.addArrangedSubview(spacer)
-        indented.addArrangedSubview(column)
-        return indented
-    }
-
     /// Pulso: ritmo de los últimos 30 min en créditos por hora, igual que el de Claude en pp/h.
     private func pulseRow() -> NSView? {
         guard !model.samples.isEmpty else { return nil }
@@ -603,6 +608,7 @@ final class KiroPanel: NSObject {
         chart.now = now
         if historyRange == .cycle, let credits = model.snapshot?.credits {
             chart.projected = CreditMath.projectedCredits(credits, fetchedAt: model.snapshot?.fetchedAt, now: now)
+            chart.limit = credits.limit
         }
         chart.translatesAutoresizingMaskIntoConstraints = false
         chart.heightAnchor.constraint(equalToConstant: CreditChartView.height).isActive = true
@@ -617,7 +623,7 @@ final class KiroPanel: NSObject {
 
     /// "Prom 0,5 · Mín 0 · Máx 6,1 cr/día" del período que se está viendo.
     private func statsText(data: CreditChartData) -> String {
-        let cycleSamples = model.snapshot?.credits?.resetsAt.map { reset in
+        let cycleSamples = KiroRanges.effectiveReset(model.snapshot?.credits?.resetsAt, now: now).map { reset in
             model.samples.filter { $0.reset == reset.timeIntervalSince1970 }
         } ?? model.samples
         let samples = historyRange == .cycle ? cycleSamples : model.samples
@@ -651,7 +657,7 @@ final class KiroPanel: NSObject {
         case .today: start = KiroRanges.start(days: 1, now: now)
         case .week: start = KiroRanges.start(days: 7, now: now)
         case .cycle:
-            start = KiroRanges.cycleStart(resetsAt: model.snapshot?.credits?.resetsAt)
+            start = KiroRanges.cycleStart(resetsAt: KiroRanges.effectiveReset(model.snapshot?.credits?.resetsAt, now: now))
                 ?? KiroRanges.start(days: 30, now: now)
         }
         return KiroSessions.summarize(
@@ -682,44 +688,51 @@ final class KiroPanel: NSObject {
             box.addArrangedSubview(PanelChrome.label("Sin datos en este rango.", size: 11, color: .tertiaryLabelColor))
             return box
         }
-        for origin in detail.origins {
-            let sessions = origin.sessions == 1 ? "1 sesión" : "\(origin.sessions) sesiones"
-            box.addArrangedSubview(
-                barRow(
-                    name: origin.title, nameWidth: 72, barWidth: 130, percent: origin.credits / total * 100,
-                    sub: "\(CreditMath.credits(origin.credits)) cr · \(sessions)"
+        box.addArrangedSubview(
+            toggleRow("Marcas", count: detail.origins.count, open: brandsOpen, action: #selector(toggleBrands))
+        )
+        if brandsOpen {
+            for origin in detail.origins {
+                let sessions = origin.sessions == 1 ? "1 sesión" : "\(origin.sessions) sesiones"
+                box.addArrangedSubview(
+                    barRow(
+                        name: origin.title, nameWidth: 86, barWidth: 116, percent: origin.credits / total * 100,
+                        sub: "\(CreditMath.credits(origin.credits)) cr · \(sessions)"
+                    )
                 )
-            )
-        }
-
-        let used = detail.models.filter { $0.credits > 0 }
-        box.addArrangedSubview(PanelChrome.label("Modelos", size: 11, weight: .semibold))
-        for row in used {
-            let multiplier = row.multiplier.map { "×" + CreditMath.number($0, decimals: $0 < 1 ? 2 : 1) + " · " } ?? ""
-            let turns = row.turns == 1 ? "1 turno" : "\(row.turns) turnos"
-            box.addArrangedSubview(
-                barRow(
-                    name: row.name, nameWidth: 128, barWidth: 80, percent: row.credits / total * 100,
-                    sub: "\(multiplier)\(CreditMath.credits(row.credits)) cr · \(turns)"
-                )
-            )
-        }
-        let unused = detail.models.filter { $0.credits == 0 }
-            .sorted { ($0.multiplier ?? 0) < ($1.multiplier ?? 0) }
-        if !unused.isEmpty {
-            let names = unused.map { row in
-                row.multiplier.map { "\(row.name) ×\(CreditMath.number($0, decimals: $0 < 1 ? 2 : 1))" } ?? row.name
             }
-            let text = NSTextField(wrappingLabelWithString: "Sin uso: " + names.joined(separator: " · "))
-            text.font = NSFont.systemFont(ofSize: 10)
-            text.textColor = .tertiaryLabelColor
-            text.preferredMaxLayoutWidth = Self.rowWidth
-            text.translatesAutoresizingMaskIntoConstraints = false
-            text.widthAnchor.constraint(equalToConstant: Self.rowWidth).isActive = true
-            box.addArrangedSubview(text)
         }
 
-        if let credits = model.snapshot?.credits, credits.used > 0, detailRange == .cycle {
+        let split = detail.modelSplit()
+        box.addArrangedSubview(PanelChrome.label("Modelos", size: 11, weight: .semibold))
+        for row in split.top {
+            box.addArrangedSubview(modelRow(row, total: total))
+        }
+        if !split.rest.isEmpty {
+            box.addArrangedSubview(
+                toggleRow("Otros modelos", count: split.rest.count, open: moreModelsOpen, action: #selector(toggleMoreModels))
+            )
+            if moreModelsOpen {
+                for row in split.rest where row.credits > 0 { box.addArrangedSubview(modelRow(row, total: total)) }
+                let unused = split.rest.filter { $0.credits == 0 }
+                    .sorted { ($0.multiplier ?? 0) < ($1.multiplier ?? 0) }
+                if !unused.isEmpty {
+                    let names = unused.map { row in
+                        row.multiplier.map { "\(row.name) ×\(CreditMath.number($0, decimals: $0 < 1 ? 2 : 1))" } ?? row.name
+                    }
+                    let text = NSTextField(wrappingLabelWithString: "Sin uso: " + names.joined(separator: " · "))
+                    text.font = NSFont.systemFont(ofSize: 10)
+                    text.textColor = .tertiaryLabelColor
+                    text.preferredMaxLayoutWidth = Self.rowWidth
+                    text.translatesAutoresizingMaskIntoConstraints = false
+                    text.widthAnchor.constraint(equalToConstant: Self.rowWidth).isActive = true
+                    box.addArrangedSubview(text)
+                }
+            }
+        }
+
+        if let credits = model.snapshot?.credits, credits.used > 0, detailRange == .cycle,
+           !CreditMath.isClosed(credits, now: now) {
             let share = min(100, total / credits.used * 100)
             box.addArrangedSubview(
                 PanelChrome.label(
@@ -733,6 +746,7 @@ final class KiroPanel: NSObject {
         if let first = detail.firstDay {
             let day = DateFormatter()
             day.locale = Locale(identifier: "es_CL")
+            day.timeZone = TimeZone(identifier: "UTC")
             day.dateFormat = "d MMM"
             footnote = "Datos desde " + day.string(from: first).replacingOccurrences(of: ".", with: "")
         }
@@ -745,6 +759,40 @@ final class KiroPanel: NSObject {
             box.addArrangedSubview(PanelChrome.label(footnote, size: 10, color: .tertiaryLabelColor, mono: true))
         }
         return box
+    }
+
+    /// Fila de un modelo con su multiplicador, créditos y turnos.
+    private func modelRow(_ row: KiroDetail.ModelRow, total: Double) -> NSView {
+        let multiplier = row.multiplier.map { "×" + CreditMath.number($0, decimals: $0 < 1 ? 2 : 1) + " · " } ?? ""
+        let turns = row.turns == 1 ? "1 turno" : "\(row.turns) turnos"
+        return barRow(
+            name: row.name, nameWidth: 128, barWidth: 80, percent: row.credits / total * 100,
+            sub: "\(multiplier)\(CreditMath.credits(row.credits)) cr · \(turns)"
+        )
+    }
+
+    /// Botón que pliega o despliega un grupo dentro del Detalle de uso.
+    private func toggleRow(_ title: String, count: Int, open: Bool, action: Selector) -> NSButton {
+        let button = NSButton(title: "", target: self, action: action)
+        button.isBordered = false
+        button.alignment = .left
+        button.attributedTitle = NSAttributedString(
+            string: (open ? "▾ " : "▸ ") + "\(title) (\(count))",
+            attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.labelColor]
+        )
+        return button
+    }
+
+    @objc private func toggleBrands() {
+        brandsOpen.toggle()
+        UserDefaults.standard.set(brandsOpen, forKey: Self.brandsOpenKey)
+        tick()
+    }
+
+    @objc private func toggleMoreModels() {
+        moreModelsOpen.toggle()
+        UserDefaults.standard.set(moreModelsOpen, forKey: Self.moreModelsOpenKey)
+        tick()
     }
 
     /// Fila con nombre, barra y porcentaje, y una segunda línea con las cifras.
@@ -838,6 +886,7 @@ final class KiroPanel: NSObject {
         guard let date = date else { return "" }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "es_CL")
+        formatter.timeZone = TimeZone(identifier: "UTC")
         formatter.dateFormat = "EEE d MMM"
         return "hasta el \(formatter.string(from: date).replacingOccurrences(of: ".", with: ""))"
     }

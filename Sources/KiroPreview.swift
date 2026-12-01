@@ -5,7 +5,7 @@ import AppKit
 /// usa la app. Solo el total del servidor (12,19 de 10.000) y el reset son cifras reales.
 enum KiroPreview {
     static func fixtureModel(now: Date) -> KiroPanel.Model {
-        let calendar = Calendar.current
+        let calendar = KiroRanges.utc
         let today = calendar.startOfDay(for: now)
         let reset = Date(timeIntervalSince1970: 1_796_083_200)
         let resetStamp = reset.timeIntervalSince1970
@@ -71,19 +71,20 @@ enum KiroPreview {
         let now = Date()
         let model = fixtureModel(now: now)
         do {
-            let variants: [(String?, KiroHistoryRange, KiroDetailRange, Bool)] = [
-                (nil, .cycle, .cycle, true),
-                ("semana", .week, .week, true),
-                ("cerrado", .cycle, .week, false)
+            let variants: [(String?, KiroHistoryRange, KiroDetailRange, Bool, Bool)] = [
+                (nil, .cycle, .cycle, true, false),
+                ("semana", .week, .week, true, false),
+                ("desplegado", .cycle, .cycle, true, true),
+                ("cerrado", .cycle, .week, false, false)
             ]
-            for (name, history, detail, open) in variants {
+            for (name, history, detail, open, expanded) in variants {
                 var url = URL(fileURLWithPath: path)
                 if let name = name {
                     url = url.deletingLastPathComponent()
                         .appendingPathComponent(url.deletingPathExtension().lastPathComponent + "-" + name)
                         .appendingPathExtension("png")
                 }
-                for output in try KiroPanel.render(model: model, historyRange: history, detailRange: detail, detailOpen: open, to: url) {
+                for output in try KiroPanel.render(model: model, historyRange: history, detailRange: detail, detailOpen: open, brandsOpen: expanded, moreModelsOpen: expanded, to: url) {
                     print("\(output.url.path) \(Int(output.size.width))x\(Int(output.size.height)) pt")
                 }
             }

@@ -23,6 +23,12 @@ enum CreditMath {
         return fraction
     }
 
+    /// El dato describe un ciclo que ya cerró: su reset quedó atrás y falta la lectura del ciclo
+    /// nuevo. Mostrar su gasto sería mostrar el del mes anterior.
+    static func isClosed(_ credits: CreditUsage, now: Date) -> Bool {
+        credits.resetsAt.map { $0 <= now } ?? false
+    }
+
     /// Créditos con los que cierra el ciclo si el ritmo medio se mantiene. Nil con un dato viejo,
     /// con menos del 10 % del ciclo transcurrido o sin consumo.
     static func projectedCredits(_ credits: CreditUsage, fetchedAt: Date?, now: Date) -> Double? {
