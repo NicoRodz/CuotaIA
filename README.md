@@ -35,10 +35,13 @@ cuentas con `"activa": true`. Una cuenta apagada sigue declarada; para volver a 
 cambiar el valor y reiniciar la app, sin recompilar. Otra cuenta de Claude Code se agrega con su
 `configDir` (el valor de `CLAUDE_CONFIG_DIR`). El formato está en `Sources/Accounts.swift`.
 
+Cada cuenta tiene su propio ítem en la barra y su propio panel (5 h, semana, historial y detalle de
+uso de sus transcripts). `simbolo` (opcional) cambia el ícono de la cuenta; sin él, ✦.
+
 ```json
 { "cuentas": [
   { "id": "claude", "tipo": "claude", "nombre": "Zeb", "insignia": "Z", "activa": true },
-  { "id": "claude-kavero", "tipo": "claude", "nombre": "Kavero", "insignia": "K",
+  { "id": "claude-kavero", "tipo": "claude", "nombre": "Kavero", "insignia": "K", "simbolo": "◆",
     "configDir": "~/.claude-kavero", "activa": false },
   { "id": "codex", "tipo": "codex", "nombre": "Codex", "insignia": "X", "activa": false }
 ] }
