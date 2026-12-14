@@ -25,17 +25,19 @@ enum ProviderIcon {
         }
     }
 
-    /// Glifo de texto (p. ej. "◆") como imagen plantilla: toma el color de la barra y del panel
-    /// igual que un símbolo del sistema.
+    /// Glifo de texto (p. ej. "◆"): imagen dinámica que se dibuja con `labelColor` en cada pintado,
+    /// o sea el mismo color que la cifra del porcentaje en claro y oscuro (una plantilla negra
+    /// fuera de la barra real se ve negra). Fuerza presentación de texto (U+FE0E) para que no caiga a emoji.
     private static func glyph(_ text: String, pointSize: CGFloat, weight: NSFont.Weight) -> NSImage {
         let font = NSFont.systemFont(ofSize: pointSize, weight: weight)
-        let string = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.black])
-        let size = string.size()
+        let plain = text.unicodeScalars.contains("\u{FE0E}") ? text : text + "\u{FE0E}"
+        let size = NSAttributedString(string: plain, attributes: [.font: font]).size()
         let image = NSImage(size: NSSize(width: ceil(size.width), height: ceil(size.height)), flipped: false) { rect in
+            let string = NSAttributedString(string: plain, attributes: [.font: font, .foregroundColor: NSColor.labelColor])
             string.draw(at: NSPoint(x: (rect.width - size.width) / 2, y: (rect.height - size.height) / 2))
             return true
         }
-        image.isTemplate = true
+        image.isTemplate = false
         return image
     }
 
