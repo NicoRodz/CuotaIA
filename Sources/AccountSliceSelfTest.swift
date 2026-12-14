@@ -25,9 +25,9 @@ extension UsageSelfTest {
             try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
             try? text.write(to: folder.appendingPathComponent("s.jsonl"), atomically: true, encoding: .utf8)
         }
-        // Mismo grupo de carpeta (neutro) en las dos cuentas: solo el configDir las distingue.
-        write(transcript(id: "z1", input: 3_000_000), dir: zebDir, project: "-private-tmp-x")
-        write(transcript(id: "k1", input: 7_000), dir: kavDir, project: "-private-tmp-x")
+        // Mismo grupo de carpeta en las dos cuentas: solo el configDir las distingue.
+        write(transcript(id: "z1", input: 3_000_000), dir: zebDir, project: "-Users-nicorodz-Work-Zeb-x")
+        write(transcript(id: "k1", input: 7_000), dir: kavDir, project: "-Users-nicorodz-Work-Zeb-x")
 
         let zeb = ClaudeProvider(id: "claude", displayName: "Zeb", badge: "Z", configDir: zebDir)
         let kavero = ClaudeProvider(id: "claude-kavero", displayName: "Kavero", badge: "K", configDir: kavDir, symbol: "◆")
@@ -90,11 +90,13 @@ extension UsageSelfTest {
             let text = PanelUI.renderedText(
                 providers: [shown], snapshots: ownSnapshots, context: ownContext,
                 detail: ownDetail, detailOpen: true, detailRange: .week, detailNow: accountNow)
+            // Líneas completas: el grupo de proyecto "Zebrands" no es la cuenta "Zeb".
+            let lines = Set(text.components(separatedBy: "\n"))
             let ownLabel = own === zeb ? "ModeloDeZeb" : "ModeloDeKavero"
             let otherLabel = own === zeb ? "ModeloDeKavero" : "ModeloDeZeb"
             check("cuentas: el panel de \(own.displayName) muestra lo suyo y nada de \(other.displayName)",
-                  text.contains(own.displayName) && text.contains(ownLabel)
-                    && !text.contains(other.displayName) && !text.contains(otherLabel),
+                  lines.contains(own.displayName) && text.contains(ownLabel)
+                    && !lines.contains(other.displayName) && !text.contains(otherLabel),
                   text.replacingOccurrences(of: "\n", with: " | "))
             check("cuentas: el detalle de uso de \(own.displayName) trae sus tokens y no los de \(other.displayName)",
                   text.contains(UsageDetail.formatTokens(ownTokens)) && !text.contains(UsageDetail.formatTokens(otherTokens)),
