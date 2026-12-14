@@ -96,6 +96,9 @@ protocol QuotaProvider: AnyObject {
     var displayName: String { get }
     var badge: String { get }
     var availability: Availability { get }
+    /// Glifo de texto que sustituye al símbolo del sistema en la barra y la tarjeta (`nil` = el de
+    /// siempre). Hoy solo lo usan las cuentas de Claude, vía el campo `simbolo` de `cuentas.json`.
+    var symbol: String? { get }
 
     /// Obtiene el snapshot actual de cuota del proveedor.
     func fetch(completion: @escaping (Result<Snapshot, Error>) -> Void)
@@ -124,4 +127,8 @@ struct QuotaError: LocalizedError {
         self.isRateLimited = isRateLimited
         self.retryAfter = retryAfter
     }
+}
+
+extension QuotaProvider {
+    var symbol: String? { nil }
 }

@@ -135,23 +135,28 @@ final class PanelUI: NSObject {
     private var detailNowOverride: Date?
     private var detailStarted = false
 
-    override init() {
+    /// Escáner de Detalle de uso de la cuenta de este panel; nil = el panel no muestra el bloque.
+    private let scanner: DetailScanner?
+
+    init(scanner: DetailScanner?) {
+        self.scanner = scanner
         glass = PanelChrome.makeRoot(glass: true, appearance: nil)
         super.init()
         PanelChrome.installContent(content, in: glass)
         presenter = PanelPresenter(glass: glass)
         // El escáner trabaja en su cola; aquí solo se repinta cuando llega un snapshot nuevo.
-        DetailScanner.shared.onChange = { [weak self] in
+        scanner?.onChange = { [weak self] in
             guard let self = self, self.isOpen else { return }
             self.tick()
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
             self?.detailStarted = true
-            DetailScanner.shared.requestScan()
+            self?.scanner?.requestScan()
         }
     }
 
     private init(glass: NSView) {
+        scanner = nil
         self.glass = glass
         super.init()
         PanelChrome.installContent(content, in: glass)
@@ -173,7 +178,7 @@ final class PanelUI: NSObject {
         layoutPanel()
         if isOpen { reloadHistory() }
         // En cada ciclo de lectura, si no hay un escaneo en curso.
-        if detailStarted { DetailScanner.shared.requestScan(minAge: 240) }
+        if detailStarted { scanner?.requestScan(minAge: 240) }
     }
 
     /// Cuenta cuyo historial muestra el bloque: la primera tarjeta visible.
@@ -240,8 +245,10 @@ final class PanelUI: NSObject {
             content.addArrangedSubview(separator())
             content.addArrangedSubview(historyBlock(context: context))
             content.addArrangedSubview(separator())
-            content.addArrangedSubview(detailBlock(context: context))
-            content.addArrangedSubview(separator())
+            if scanner != nil || detailSnapshotOverride != nil {
+                content.addArrangedSubview(detailBlock(context: context))
+                content.addArrangedSubview(separator())
+            }
         }
         content.addArrangedSubview(footer(providers: shown, snapshots: snapshots, context: context))
     }
@@ -265,25 +272,72 @@ final class PanelUI: NSObject {
         return try appearances.map { suffix, name in
             let appearance = NSAppearance(named: name)!
             let root = PanelChrome.makeRoot(glass: false, appearance: appearance)
-            let ui = PanelUI(glass: root)
-            ui.lastProviders = providers
-            // Ni el rango ni el plegado se leen de las preferencias reales: la captura es determinista.
-            ui.historyRange = historyRange
-            ui.historyOpenOverride = historyOpen
-            ui.detailSnapshotOverride = detail
-            ui.detailOpenOverride = detailOpen
-            ui.detailRangeOverride = detailRange
-            ui.detailNowOverride = detailNow
-            var series: [UsageMath.ChartRange: UsageMath.ChartSeries] = [:]
-            for range in UsageMath.ChartRange.allCases {
-                series[range] = UsageMath.reduce(samples: history, end: context.now, range: range)
-            }
-            ui.historySeries = series
-            ui.populate(providers: providers, snapshots: snapshots, context: context)
+            _ = makeStatic(
+                root: root, providers: providers, snapshots: snapshots, context: context,
+                history: history, historyRange: historyRange, historyOpen: historyOpen,
+                detail: detail, detailOpen: detailOpen, detailRange: detailRange, detailNow: detailNow)
             let output = PanelChrome.renderURL(from: url, suffix: suffix)
             let size = try PanelChrome.snapshotPNG(root: root, appearance: appearance, to: output)
             return (output, size)
         }
+    }
+
+    /// Panel poblado con datos fijos y sin leer preferencias ni disco: lo que usan la captura y
+    /// el texto verificable. Ni el rango ni el plegado salen de las preferencias reales.
+    private static func makeStatic(
+        root: NSView,
+        providers: [QuotaProvider],
+        snapshots: [String: Snapshot],
+        context: Context,
+        history: [UsageSample],
+        historyRange: UsageMath.ChartRange,
+        historyOpen: Bool,
+        detail: DetailSnapshot,
+        detailOpen: Bool,
+        detailRange: DetailRange,
+        detailNow: Date?
+    ) -> PanelUI {
+        let ui = PanelUI(glass: root)
+        ui.lastProviders = providers
+        ui.historyRange = historyRange
+        ui.historyOpenOverride = historyOpen
+        ui.detailSnapshotOverride = detail
+        ui.detailOpenOverride = detailOpen
+        ui.detailRangeOverride = detailRange
+        ui.detailNowOverride = detailNow
+        var series: [UsageMath.ChartRange: UsageMath.ChartSeries] = [:]
+        for range in UsageMath.ChartRange.allCases {
+            series[range] = UsageMath.reduce(samples: history, end: context.now, range: range)
+        }
+        ui.historySeries = series
+        ui.populate(providers: providers, snapshots: snapshots, context: context)
+        return ui
+    }
+
+    /// Todo el texto visible del panel (etiquetas y botones) en una sola cadena, para verificar
+    /// qué datos contiene sin comparar píxeles.
+    static func renderedText(
+        providers: [QuotaProvider],
+        snapshots: [String: Snapshot],
+        context: Context,
+        detail: DetailSnapshot = .empty,
+        detailOpen: Bool = true,
+        detailRange: DetailRange = .week,
+        detailNow: Date? = nil
+    ) -> String {
+        let root = PanelChrome.makeRoot(glass: false, appearance: NSAppearance(named: .aqua))
+        _ = makeStatic(
+            root: root, providers: providers, snapshots: snapshots, context: context, history: [],
+            historyRange: .week, historyOpen: true, detail: detail, detailOpen: detailOpen,
+            detailRange: detailRange, detailNow: detailNow)
+        var lines: [String] = []
+        func walk(_ view: NSView) {
+            if let field = view as? NSTextField { lines.append(field.stringValue) }
+            if let button = view as? NSButton { lines.append(button.title) }
+            view.subviews.forEach(walk)
+        }
+        walk(root)
+        return lines.joined(separator: "\n")
     }
 
     private func layoutPanel() {
@@ -421,7 +475,7 @@ final class PanelUI: NSObject {
 
     // MARK: Detalle de uso
 
-    private var detailSnapshot: DetailSnapshot { detailSnapshotOverride ?? DetailScanner.shared.snapshot }
+    private var detailSnapshot: DetailSnapshot { detailSnapshotOverride ?? scanner?.snapshot ?? .empty }
 
     /// Bloque plegable (colapsado por defecto): tokens por grupo de proyecto y reparto por modelo.
     /// Lee solo el snapshot en memoria; el porcentaje es sobre un ponderado estimado.
@@ -525,7 +579,7 @@ final class PanelUI: NSObject {
 
     @objc private func toggleDetail() {
         PanelUI.detailOpen.toggle()
-        if PanelUI.detailOpen { DetailScanner.shared.requestScan(minAge: 60) }
+        if PanelUI.detailOpen { scanner?.requestScan(minAge: 60) }
         tick()
     }
 
@@ -621,7 +675,7 @@ final class PanelUI: NSObject {
 
     /// Dibuja el mismo símbolo que la barra de menús, para identificar la tarjeta de un vistazo.
     private func iconView(for provider: QuotaProvider) -> NSView? {
-        guard let image = ProviderIcon.image(for: provider.id, pointSize: 13, weight: .medium) else {
+        guard let image = ProviderIcon.image(for: provider.id, symbol: provider.symbol, pointSize: 13, weight: .medium) else {
             return nil
         }
         let view = NSImageView(image: image)

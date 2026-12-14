@@ -16,6 +16,9 @@ import Foundation
 /// ] }
 /// ```
 ///
+/// Cada cuenta de Claude (y Codex) tiene su propio ítem en la barra y su propio panel, en el orden
+/// de este archivo; Kiro va aparte. `simbolo` (opcional) cambia el ícono de la cuenta: `"simbolo": "◆"`.
+///
 /// `configDir` es el valor que tendría `CLAUDE_CONFIG_DIR` para esa cuenta; omitido, es la
 /// cuenta por defecto (`~/.claude`). El `id` da nombre al historial local: cambiarlo empieza un
 /// historial nuevo.
@@ -27,6 +30,8 @@ enum Accounts {
         let insignia: String
         var configDir: String?
         var activa: Bool?
+        /// Glifo de texto para el ícono de la cuenta (p. ej. "◆"); omitido, el símbolo de siempre (✦).
+        var simbolo: String?
     }
 
     private struct File: Codable {
@@ -54,6 +59,15 @@ enum Accounts {
     /// Cuentas de Claude y Codex: las que muestra el ítem principal de la barra. Kiro tiene el suyo.
     static func mainProviders() -> [QuotaProvider] {
         providers().filter { !($0 is KiroProvider) }
+    }
+
+    /// Escáner de "Detalle de uso" de una cuenta: lee los transcripts de SU config dir. Solo las
+    /// cuentas de Claude tienen transcripts; el resto devuelve nil (su panel no muestra el bloque).
+    static func detailScanner(for provider: QuotaProvider) -> DetailScanner? {
+        guard let claude = provider as? ClaudeProvider else { return nil }
+        let id = claude.id
+        let dir = claude.configDir
+        return DetailScanner(makeStore: { UsageDetailStore.forAccount(id: id, configDir: dir) })
     }
 
     /// El proveedor de Kiro, si su cuenta está activa.
@@ -89,7 +103,8 @@ enum Accounts {
                 id: account.id,
                 displayName: account.nombre,
                 badge: account.insignia,
-                configDir: dir
+                configDir: dir,
+                symbol: account.simbolo.flatMap { $0.isEmpty ? nil : $0 }
             )
         case "codex":
             return CodexProvider()

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Escáner incremental de `~/.claude/projects` y persistencia atómica de los agregados.
+/// Escáner incremental de `<configDir>/projects` (`~/.claude/projects` por defecto) y persistencia atómica de los agregados.
 /// Todo el IO corre en la cola de `DetailScanner`; el panel solo lee `DetailSnapshot`.
 final class UsageDetailStore {
     struct ScanStats {
@@ -23,6 +23,27 @@ final class UsageDetailStore {
     static var defaultStateURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/CuotaIA/usage-detail-v1.json")
+    }
+
+    /// `<configDir>/projects` de una cuenta; sin `configDir`, el `~/.claude` por defecto.
+    static func projectsDir(configDir: URL?) -> URL {
+        guard let configDir = configDir else { return defaultProjectsDir }
+        return configDir.appendingPathComponent("projects", isDirectory: true)
+    }
+
+    /// Un estado por cuenta. La cuenta por defecto conserva `usage-detail-v1.json` (no se reindexa);
+    /// las demás llevan su id: `usage-detail-v1-<id>.json`.
+    static func stateURL(id: String, configDir: URL?) -> URL {
+        guard configDir != nil else { return defaultStateURL }
+        return defaultStateURL.deletingLastPathComponent()
+            .appendingPathComponent("usage-detail-v1-\(id).json")
+    }
+
+    /// Almacén de los transcripts de una cuenta, con su propio estado en disco.
+    static func forAccount(id: String, configDir: URL?, stateURL: URL? = nil,
+                           tz: TimeZone = .current) -> UsageDetailStore {
+        UsageDetailStore(projectsDir: projectsDir(configDir: configDir),
+                         stateURL: stateURL ?? UsageDetailStore.stateURL(id: id, configDir: configDir), tz: tz)
     }
 
     let projectsDir: URL
@@ -217,8 +238,6 @@ struct DetailSnapshot {
 
 /// Dueño de la cola de fondo: coalesce las peticiones y entrega snapshots al hilo principal.
 final class DetailScanner {
-    static let shared = DetailScanner()
-
     private let queue = DispatchQueue(label: "cuotaia.detail", qos: .utility)
     private let makeStore: () -> UsageDetailStore
     /// Cómo se entrega un cierre al hilo de la UI; los tests lo reemplazan.
@@ -231,7 +250,7 @@ final class DetailScanner {
     /// Solo para tests: se llama en la cola de fondo al empezar a escanear.
     var onScanStart: (() -> Void)?
 
-    init(makeStore: @escaping () -> UsageDetailStore = { UsageDetailStore() },
+    init(makeStore: @escaping () -> UsageDetailStore,
          deliver: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) },
          now: @escaping () -> Date = Date.init) {
         self.makeStore = makeStore

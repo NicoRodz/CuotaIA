@@ -43,6 +43,7 @@ enum UsageSelfTest {
         cache()
         login()
         detail()
+        perAccount()
         print("usage-selftest: \(passed) ok, \(failed) fallas")
         return failed == 0 ? 0 : 1
     }

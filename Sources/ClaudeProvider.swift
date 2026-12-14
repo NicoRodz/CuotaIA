@@ -12,6 +12,9 @@ final class ClaudeProvider: QuotaProvider {
     let id: String
     let displayName: String
     let badge: String
+    /// `CLAUDE_CONFIG_DIR` de la cuenta (nil = `~/.claude`): de aquí salen también sus transcripts.
+    let configDir: URL?
+    let symbol: String?
     private let keychainServices: [String]
     private(set) var availability: Availability = .notInstalled
 
@@ -25,10 +28,12 @@ final class ClaudeProvider: QuotaProvider {
     /// Cuenta con un config dir explícito (`configDir` == el valor que tomaría
     /// `CLAUDE_CONFIG_DIR`): el item de llavero lleva el sufijo sha256 de esa ruta.
     /// `configDir == nil` es la cuenta por defecto, sin sufijo.
-    init(id: String, displayName: String, badge: String, configDir: URL?) {
+    init(id: String, displayName: String, badge: String, configDir: URL?, symbol: String? = nil) {
         self.id = id
         self.displayName = displayName
         self.badge = badge
+        self.configDir = configDir
+        self.symbol = symbol
         self.keychainServices = ClaudeProvider.keychainServiceNames(configDir: configDir)
     }
 

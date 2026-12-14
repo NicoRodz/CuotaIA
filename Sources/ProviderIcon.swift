@@ -25,12 +25,28 @@ enum ProviderIcon {
         }
     }
 
+    /// Glifo de texto (p. ej. "◆") como imagen plantilla: toma el color de la barra y del panel
+    /// igual que un símbolo del sistema.
+    private static func glyph(_ text: String, pointSize: CGFloat, weight: NSFont.Weight) -> NSImage {
+        let font = NSFont.systemFont(ofSize: pointSize, weight: weight)
+        let string = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.black])
+        let size = string.size()
+        let image = NSImage(size: NSSize(width: ceil(size.width), height: ceil(size.height)), flipped: false) { rect in
+            string.draw(at: NSPoint(x: (rect.width - size.width) / 2, y: (rect.height - size.height) / 2))
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
     /// Resuelve el primer símbolo que exista en esta versión de macOS.
     static func image(
         for id: String,
+        symbol: String? = nil,
         pointSize: CGFloat,
         weight: NSFont.Weight = .regular
     ) -> NSImage? {
+        if let symbol = symbol, !symbol.isEmpty { return glyph(symbol, pointSize: pointSize, weight: weight) }
         let configuration = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
         for name in names(for: id) {
             guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil) else {

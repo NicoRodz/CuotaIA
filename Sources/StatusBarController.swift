@@ -1,6 +1,6 @@
 import AppKit
 
-/// Coordina proveedores, historial, notificaciones y barra de estado.
+/// Coordina proveedores, historial, notificaciones y barra de estado: un ítem y un panel por cuenta.
 final class StatusBarController: NSObject {
     private let baseInterval: TimeInterval = 300
     private let maximumBackoff: TimeInterval = 1800
@@ -12,12 +12,24 @@ final class StatusBarController: NSObject {
         var isFetching = false
     }
 
-    private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    /// Ítem de la barra y panel de una cuenta. El panel solo recibe lo de su cuenta (`AccountSlice`).
+    private final class Slot {
+        let provider: QuotaProvider
+        let item: NSStatusItem
+        let panel: PanelUI
+        init(provider: QuotaProvider, item: NSStatusItem, panel: PanelUI) {
+            self.provider = provider
+            self.item = item
+            self.panel = panel
+        }
+        var slice: AccountSlice { AccountSlice(provider: provider) }
+    }
+
+    private var slots: [Slot] = []
     private let providers: [QuotaProvider]
     private var snapshots: [String: Snapshot] = [:]
     private var histories: [String: UsageHistory] = [:]
     private var refreshStates: [String: RefreshState] = [:]
-    private let panel: PanelUI
     private let notifier = Notifier.shared
     private let ancla = VentanaAncla()
     private var timer: Timer?
@@ -28,15 +40,24 @@ final class StatusBarController: NSObject {
     /// Configura los proveedores y agenda actualizaciones incluso con el panel abierto.
     init(providers: [QuotaProvider]) {
         self.providers = providers
-        panel = PanelUI()
         super.init()
 
-        item.button?.target = self
-        item.button?.action = #selector(clicked(_:))
-        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        panel.onRefresh = { [weak self] in
-            self?.requestRefresh(force: true, onlyIfStale: false)
+        // macOS pone cada ítem nuevo a la izquierda de los anteriores: se crean al revés para que
+        // la barra quede en el orden de `cuentas.json` (y Kiro, creado después, a su izquierda).
+        var created: [Slot] = []
+        for provider in providers.reversed() {
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            let panel = PanelUI(scanner: Accounts.detailScanner(for: provider))
+            let slot = Slot(provider: provider, item: item, panel: panel)
+            item.button?.target = self
+            item.button?.action = #selector(clicked(_:))
+            item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            panel.onRefresh = { [weak self] in
+                self?.requestRefresh(force: true, onlyIfStale: false)
+            }
+            created.append(slot)
         }
+        slots = created.reversed()
 
         // Primero lo último que se supo, desde disco: el panel y la barra nunca arrancan en "--%".
         for provider in providers {
@@ -57,8 +78,11 @@ final class StatusBarController: NSObject {
         self.timer = timer
 
         let clock = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
-            guard let self = self, self.panel.isOpen else { return }
-            self.panel.tick(context: self.panelContext())
+            guard let self = self else { return }
+            let context = self.panelContext()
+            for slot in self.slots where slot.panel.isOpen {
+                slot.panel.tick(context: slot.slice.context(context))
+            }
         }
         RunLoop.main.add(clock, forMode: .common)
         clockTimer = clock
@@ -74,8 +98,8 @@ final class StatusBarController: NSObject {
         requestRefresh(force: false, onlyIfStale: false)
     }
 
-    private func requestRefresh(force: Bool, onlyIfStale: Bool) {
-        for provider in providers {
+    private func requestRefresh(force: Bool, onlyIfStale: Bool, only id: String? = nil) {
+        for provider in providers where id == nil || provider.id == id {
             var state = refreshStates[provider.id] ?? RefreshState()
             if state.isFetching || state.retryAt.map({ $0 > Date() }) == true {
                 continue
@@ -160,8 +184,22 @@ final class StatusBarController: NSObject {
 
     /// Actualiza la barra y el contenido visible del panel.
     private func update() {
-        item.button?.attributedTitle = statusText()
-        panel.update(providers: providers, snapshots: snapshots, context: panelContext())
+        let context = panelContext()
+        // Una herramienta que no está en el Mac no ocupa lugar; si ninguna está, queda un ítem
+        // con el nombre de la app para no dejar la barra sin forma de abrir el menú.
+        let installed = slots.filter {
+            if case .notInstalled = $0.provider.availability { return false }
+            return true
+        }
+        for slot in slots {
+            slot.item.isVisible = installed.isEmpty ? slot === slots.first : installed.contains { $0 === slot }
+            slot.item.button?.attributedTitle = StatusBarController.title(
+                provider: slot.provider, snapshot: snapshots[slot.provider.id])
+            slot.panel.update(
+                providers: [slot.provider],
+                snapshots: slot.slice.snapshots(snapshots),
+                context: slot.slice.context(context))
+        }
     }
 
     /// Reloj, próxima lectura y ritmo reciente de cada cuenta para las líneas de proyección.
@@ -186,47 +224,33 @@ final class StatusBarController: NSObject {
         )
     }
 
-    /// Construye la representación compacta de los porcentajes en la barra.
-    private func statusText() -> NSAttributedString {
+    /// Representación compacta de la cuenta en la barra: ícono, porcentaje de 5 h y, desde 75 %,
+    /// el de la semana. Cuenta no instalada → solo el nombre de la app.
+    static func title(provider: QuotaProvider, snapshot: Snapshot?) -> NSAttributedString {
         let result = NSMutableAttributedString()
         let base: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular),
             .foregroundColor: NSColor.labelColor
         ]
-        let shown = providers.filter {
-            if case .notInstalled = $0.availability {
-                return false
-            }
-            return true
-        }
-
-        guard !shown.isEmpty else {
+        if case .notInstalled = provider.availability {
             return NSAttributedString(string: "CuotaIA", attributes: base)
         }
-
-        for (index, provider) in shown.enumerated() {
-            if index > 0 {
-                result.append(NSAttributedString(string: "   ", attributes: base))
-            }
-            let snapshot = snapshots[provider.id]
-            result.append(icon(for: provider, base: base))
-            result.append(NSAttributedString(string: " ", attributes: base))
-            number(snapshot?.short?.percent ?? snapshot?.credits?.percent, snapshot: snapshot, into: result, base: base)
-            if let week = snapshot?.week, week.percent >= 75 {
-                result.append(NSAttributedString(string: "·", attributes: base))
-                number(week.percent, snapshot: snapshot, into: result, base: base)
-            }
+        result.append(icon(for: provider, base: base))
+        result.append(NSAttributedString(string: " ", attributes: base))
+        number(snapshot?.short?.percent ?? snapshot?.credits?.percent, snapshot: snapshot, into: result, base: base)
+        if let week = snapshot?.week, week.percent >= 75 {
+            result.append(NSAttributedString(string: "·", attributes: base))
+            number(week.percent, snapshot: snapshot, into: result, base: base)
         }
-
         return result
     }
 
     /// Resuelve un símbolo disponible en esta versión de macOS o usa el badge textual.
-    private func icon(
+    private static func icon(
         for provider: QuotaProvider,
         base: [NSAttributedString.Key: Any]
     ) -> NSAttributedString {
-        guard let image = ProviderIcon.image(for: provider.id, pointSize: 11) else {
+        guard let image = ProviderIcon.image(for: provider.id, symbol: provider.symbol, pointSize: 11) else {
             return NSAttributedString(string: provider.badge, attributes: base)
         }
         let attachment = NSTextAttachment()
@@ -236,7 +260,7 @@ final class StatusBarController: NSObject {
     }
 
     /// Añade un porcentaje con color de severidad o atenuado si falló el último fetch.
-    private func number(
+    private static func number(
         _ percent: Double?,
         snapshot: Snapshot?,
         into output: NSMutableAttributedString,
@@ -268,31 +292,35 @@ final class StatusBarController: NSObject {
         output.append(NSAttributedString(string: text, attributes: attributes))
     }
 
-    /// Abre el panel sin pasar por el clic, para inspeccionarlo desde la línea de comandos.
-    func openPanel() {
-        guard let button = item.button else { return }
-        panel.show(relativeTo: button, item: item)
+    /// Abre el panel de una cuenta (la primera, por defecto) sin pasar por el clic, para
+    /// inspeccionarlo desde la línea de comandos.
+    func openPanel(id: String? = nil) {
+        guard let slot = slots.first(where: { id == nil || $0.provider.id == id }),
+              let button = slot.item.button else { return }
+        slot.panel.show(relativeTo: button, item: slot.item)
     }
 
-    /// Muestra el menú contextual o abre el panel desde la barra de estado.
+    /// Muestra el menú contextual o abre el panel de la cuenta cuyo ítem se pulsó.
     @objc private func clicked(_ sender: Any?) {
-        guard let button = item.button, let event = NSApp.currentEvent else {
+        guard let event = NSApp.currentEvent,
+              let slot = slots.first(where: { $0.item.button === sender as? NSStatusBarButton }),
+              let button = slot.item.button else {
             return
         }
 
         if event.type == .rightMouseUp {
-            panel.menu().popUp(positioning: nil, at: NSPoint(x: 0, y: 0), in: button)
+            slot.panel.menu().popUp(positioning: nil, at: NSPoint(x: 0, y: 0), in: button)
             return
         }
 
         // El clic sobre la barra alterna: si el panel ya está abierto, este clic lo cierra.
         // `closedByCurrentClick` cubre el caso en que el propio clic ya lo cerró al quitarle el
         // foco, para que el mouseUp no lo vuelva a abrir de inmediato.
-        if panel.isOpen || panel.closedByCurrentClick {
-            panel.dismiss()
+        if slot.panel.isOpen || slot.panel.closedByCurrentClick {
+            slot.panel.dismiss()
             return
         }
-        requestRefresh(force: false, onlyIfStale: true)
-        panel.show(relativeTo: button, item: item)
+        requestRefresh(force: false, onlyIfStale: true, only: slot.provider.id)
+        slot.panel.show(relativeTo: button, item: slot.item)
     }
 }

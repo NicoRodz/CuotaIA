@@ -147,8 +147,10 @@ final class RenderProvider: QuotaProvider {
     let displayName: String
     let badge: String
     let availability: Availability
+    let symbol: String?
 
-    init(id: String, displayName: String, badge: String, availability: Availability = .ready) {
+    init(id: String, displayName: String, badge: String, availability: Availability = .ready, symbol: String? = nil) {
+        self.symbol = symbol
         self.id = id
         self.displayName = displayName
         self.badge = badge
